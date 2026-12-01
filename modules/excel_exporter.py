@@ -46,6 +46,7 @@ class _HandoverRow:
     consumer: str | None
     heat_load: float | None
     bend_count: int
+    connected_buildings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -241,31 +242,30 @@ class ExcelExporter:
             designation = str(designation_value)
             consumer: str | None = None
             heat_load: float | None = None
+            connected_buildings_value = self._attribute_value(
+                feature, pipe_indices[NewLineLayerFields.conn_buildings]
+            )
+            connected_buildings = (
+                tuple(
+                    value.strip()
+                    for value in str(connected_buildings_value).split(Names.separator)
+                    if value.strip()
+                )
+                if connected_buildings_value
+                else ()
+            )
             if pipe_type_value == PipeType.CONN.translated:
-                connected_buildings_value = self._attribute_value(
-                    feature, pipe_indices[NewLineLayerFields.conn_buildings]
-                )
-                consumer_designations = (
-                    [
-                        value.strip()
-                        for value in str(connected_buildings_value).split(
-                            Names.separator
-                        )
-                        if value.strip()
-                    ]
-                    if connected_buildings_value
-                    else []
-                )
-                if consumer_designations:
-                    consumer = Names.separator.join(consumer_designations)
+                if connected_buildings:
+                    consumer = Names.separator.join(connected_buildings)
                     loads = [
                         house_connection_loads.get(house_designation)
-                        for house_designation in consumer_designations
+                        for house_designation in connected_buildings
                     ]
                     if all(load is not None for load in loads):
                         heat_load = sum(load for load in loads if load is not None)
                 elif re.fullmatch(r"a\d+-\d+", designation):
                     consumer = f"H{designation[1:]}"
+                    connected_buildings = (consumer,)
                     heat_load = house_connection_loads.get(consumer)
 
             handover_pipes.append(
@@ -276,6 +276,7 @@ class ExcelExporter:
                     consumer=consumer,
                     heat_load=heat_load,
                     bend_count=2 * bend_counts.get(designation, 0),
+                    connected_buildings=connected_buildings,
                 )
             )
 
@@ -345,6 +346,42 @@ class ExcelExporter:
             match.group(1).lower(),
             designation,
         )
+
+    @staticmethod
+    def _selection_formula(
+        connected_buildings: tuple[str, ...],
+        consumer_rows: dict[str, set[int]],
+    ) -> str | None:
+        missing_buildings: set[str] = set(connected_buildings).difference(consumer_rows)
+        if missing_buildings:
+            raise_runtime_error(
+                "Connected buildings have no corresponding Abnehmer rows: "
+                f"{', '.join(sorted(missing_buildings))}."
+            )
+
+        row_numbers = sorted(
+            {
+                row_number
+                for building in connected_buildings
+                for row_number in consumer_rows[building]
+            }
+        )
+        if not row_numbers:
+            return None
+
+        ranges: list[str] = []
+        range_start = range_end = row_numbers[0]
+        for row_number in row_numbers[1:]:
+            if row_number == range_end + 1:
+                range_end = row_number
+                continue
+            ranges.append(f"C{range_start}:C{range_end}")
+            range_start = range_end = row_number
+        ranges.append(f"C{range_start}:C{range_end}")
+
+        if len(ranges) == 1:
+            return f"AbnehmerBereich({ranges[0]})"
+        return f"AbnehmerBereich(({', '.join(ranges)}))"
 
     @staticmethod
     def _field_index(layer: QgsVectorLayer, field_name: str) -> int:
@@ -1219,6 +1256,12 @@ class ExcelExporter:
         cls._add_text_cell(head, f"Q{hr}", "Armatur Anzahl", style_ids.header_right)
         cls._add_text_cell(head, f"R{hr}", "Armatur Typ", style_ids.header_right)
 
+        consumer_rows: dict[str, set[int]] = defaultdict(set)
+        for row_number, item in enumerate(handover_rows, start=9):
+            if item is not None and item.consumer is not None:
+                for building in item.connected_buildings:
+                    consumer_rows[building].add(row_number)
+
         for index, item in enumerate(handover_rows, start=9):
             row = ET.SubElement(
                 sheet_data,
@@ -1236,6 +1279,11 @@ class ExcelExporter:
                             row, f"E{index}", item.heat_load, style_ids.heat_load
                         )
                     cls._add_number_cell(row, f"I{index}", 1, style_ids.amount)
+                cls._add_formula_cell(
+                    row,
+                    f"K{index}",
+                    cls._selection_formula(item.connected_buildings, consumer_rows),
+                )
                 cls._add_number_cell(
                     row, f"M{index}", item.bend_count, style_ids.amount
                 )
@@ -1307,6 +1355,22 @@ class ExcelExporter:
         inline_string = ET.SubElement(cell, ExcelExporter._tag(_MAIN_NS, "is"))
         text = ET.SubElement(inline_string, ExcelExporter._tag(_MAIN_NS, "t"))
         text.text = value
+
+    @staticmethod
+    def _add_formula_cell(
+        row: ET.Element,
+        reference: str,
+        formula: str | None,
+        style_id: int | None = None,
+    ) -> None:
+        if formula is None:
+            return
+        attributes = {"r": reference}
+        if style_id is not None:
+            attributes["s"] = str(style_id)
+        cell = ET.SubElement(row, ExcelExporter._tag(_MAIN_NS, "c"), attributes)
+        formula_element = ET.SubElement(cell, ExcelExporter._tag(_MAIN_NS, "f"))
+        formula_element.text = formula
 
     @staticmethod
     def _add_number_cell(
