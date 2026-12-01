@@ -47,6 +47,7 @@ class _HandoverRow:
     heat_load: float | None
     bend_count: int
     connected_buildings: tuple[str, ...] = ()
+    original_diameter: int | None = None
 
 
 @dataclass(frozen=True)
@@ -277,6 +278,7 @@ class ExcelExporter:
                     heat_load=heat_load,
                     bend_count=2 * bend_counts.get(designation, 0),
                     connected_buildings=connected_buildings,
+                    original_diameter=diameter,
                 )
             )
 
@@ -1248,7 +1250,7 @@ class ExcelExporter:
         ET.SubElement(
             root,
             cls._tag(_MAIN_NS, "dimension"),
-            {"ref": f"B{hr}:R{last_row}"},
+            {"ref": f"B{hr}:AJ{last_row}"},
         )
         views = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetViews"))
         ET.SubElement(
@@ -1274,6 +1276,11 @@ class ExcelExporter:
                     "customWidth": "1",
                 },
             )
+        ET.SubElement(
+            columns,
+            cls._tag(_MAIN_NS, "col"),
+            {"min": "36", "max": "36", "width": "14", "customWidth": "1"},
+        )
 
         sheet_data = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetData"))
         head = ET.SubElement(sheet_data, cls._tag(_MAIN_NS, "row"), {"r": f"{hr}"})
@@ -1294,6 +1301,7 @@ class ExcelExporter:
         cls._add_text_cell(head, f"P{hr}", "T-Gabel", style_ids.header_right)
         cls._add_text_cell(head, f"Q{hr}", "Armatur Anzahl", style_ids.header_right)
         cls._add_text_cell(head, f"R{hr}", "Armatur Typ", style_ids.header_right)
+        cls._add_text_cell(head, f"AJ{hr}", "Alt. Rohrdim", style_ids.header_right)
 
         consumer_rows: dict[str, set[int]] = defaultdict(set)
         for row_number, item in enumerate(handover_rows, start=9):
@@ -1316,18 +1324,7 @@ class ExcelExporter:
                     cls._add_number_cell(
                         row, f"E{index}", item.heat_load, style_ids.heat_load
                     )
-                cls._add_formula_cell(
-                    row,
-                    f"F{index}",
-                    cls._sum_formula(item.connected_buildings, consumer_rows, "E"),
-                    style_ids.heat_load,
-                )
-                cls._add_formula_cell(
-                    row,
-                    f"H{index}",
-                    cls._sum_formula(item.connected_buildings, consumer_rows, "G"),
-                    style_ids.heat_load,
-                )
+                cls._add_load_total_cells(row, index, item, consumer_rows, style_ids)
                 if item.consumer is not None:
                     cls._add_number_cell(row, f"I{index}", 1, style_ids.amount)
                 cls._add_formula_cell(
@@ -1343,6 +1340,9 @@ class ExcelExporter:
                 )
                 cls._add_bend_count_cell(
                     row, f"M{index}", item.bend_count, style_ids.amount
+                )
+                cls._add_original_diameter_cell(
+                    row, f"AJ{index}", item.original_diameter
                 )
 
         ET.SubElement(
@@ -1429,6 +1429,25 @@ class ExcelExporter:
         formula_element = ET.SubElement(cell, ExcelExporter._tag(_MAIN_NS, "f"))
         formula_element.text = formula
 
+    @classmethod
+    def _add_load_total_cells(
+        cls,
+        row: ET.Element,
+        index: int,
+        item: _HandoverRow,
+        consumer_rows: dict[str, set[int]],
+        style_ids: _StyleIds,
+    ) -> None:
+        for column, source_column in (("F", "E"), ("H", "G")):
+            cls._add_formula_cell(
+                row,
+                f"{column}{index}",
+                cls._sum_formula(
+                    item.connected_buildings, consumer_rows, source_column
+                ),
+                style_ids.heat_load,
+            )
+
     @staticmethod
     def _add_bend_count_cell(
         row: ET.Element,
@@ -1438,6 +1457,13 @@ class ExcelExporter:
     ) -> None:
         if bend_count:
             ExcelExporter._add_number_cell(row, reference, bend_count, style_id)
+
+    @staticmethod
+    def _add_original_diameter_cell(
+        row: ET.Element, reference: str, diameter: int | None
+    ) -> None:
+        if diameter is not None:
+            ExcelExporter._add_number_cell(row, reference, diameter)
 
     @staticmethod
     def _add_number_cell(

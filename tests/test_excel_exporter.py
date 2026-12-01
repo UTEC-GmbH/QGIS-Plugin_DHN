@@ -62,6 +62,7 @@ def test_handover_worksheet_writes_selection_as_formula() -> None:
             None,
             0,
             ("H02-001", "H02-002", "H02-003"),
+            original_diameter=50,
         ),
     )
     style_ids = _StyleIds(0, 0, 0, 0, 0, 0, 0, 0)
@@ -77,4 +78,6 @@ def test_handover_worksheet_writes_selection_as_formula() -> None:
     assert cells["J13"].find(f"{{{_MAIN_NS}}}f").text == ("SUM(I9:I12)")
     assert "M13" not in cells
     assert cells["M12"].find(f"{{{_MAIN_NS}}}v").text == "2"
+    assert cells["AJ13"].find(f"{{{_MAIN_NS}}}v").text == "50"
     assert cells["K13"].find(f"{{{_MAIN_NS}}}is") is None
+    assert worksheet.find(f"{{{_MAIN_NS}}}dimension").get("ref") == "B8:AJ13"
