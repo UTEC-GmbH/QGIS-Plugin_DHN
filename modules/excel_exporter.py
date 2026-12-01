@@ -9,7 +9,7 @@ import re
 import tempfile
 import zipfile
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -36,6 +36,10 @@ _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _DOCUMENT_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+_T_JUNCTION_PIPE_COUNT = 3
+_T_JUNCTION_BRANCH_PIPE_COUNT = 1
+_T_JUNCTION_MAIN_PIPE_COUNT = 2
+_SINGLE_RESISTANCE_VALUE = 2
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,10 @@ class _HandoverRow:
     bend_count: int
     connected_buildings: tuple[str, ...] = ()
     original_diameter: int | None = None
+    pipe_type: str = ""
+    strong_branch_resistance: int = 0
+    weak_branch_resistance: int = 0
+    t_fork_resistance: int = 0
 
 
 @dataclass(frozen=True)
@@ -149,6 +157,7 @@ class ExcelExporter:
             )
         }
 
+        tee_points = self._collect_t_junctions(fittings_layer, fitting_indices)
         fitting_counts: dict[tuple[str, str], int] = defaultdict(int)
         fitting_type_counts: dict[str, int] = defaultdict(int)
         house_connection_loads: dict[str, float | None] = {}
@@ -258,16 +267,13 @@ class ExcelExporter:
             if pipe_type_value == PipeType.CONN.translated:
                 if connected_buildings:
                     consumer = Names.separator.join(connected_buildings)
-                    loads = [
-                        house_connection_loads.get(house_designation)
-                        for house_designation in connected_buildings
-                    ]
-                    if all(load is not None for load in loads):
-                        heat_load = sum(load for load in loads if load is not None)
                 elif re.fullmatch(r"a\d+-\d+", designation):
                     consumer = f"H{designation[1:]}"
                     connected_buildings = (consumer,)
-                    heat_load = house_connection_loads.get(consumer)
+            if pipe_type_value == PipeType.CONN.translated:
+                heat_load = self._total_connected_heat_load(
+                    connected_buildings, house_connection_loads
+                )
 
             handover_pipes.append(
                 _HandoverRow(
@@ -279,8 +285,13 @@ class ExcelExporter:
                     bend_count=2 * bend_counts.get(designation, 0),
                     connected_buildings=connected_buildings,
                     original_diameter=diameter,
+                    pipe_type=str(pipe_type_value),
                 )
             )
+
+        handover_pipes = self._classify_and_apply_t_junction_resistances(
+            handover_pipes, tee_points, house_connection_loads
+        )
 
         pipe_rows = tuple(
             (f"DN {diameter}" if diameter is not None else "", length)
@@ -348,6 +359,170 @@ class ExcelExporter:
             match.group(1).lower(),
             designation,
         )
+
+    @staticmethod
+    def _total_connected_heat_load(
+        connected_buildings: tuple[str, ...],
+        house_connection_loads: dict[str, float | None],
+    ) -> float | None:
+        if not connected_buildings:
+            return None
+        loads = [
+            house_connection_loads.get(building) for building in connected_buildings
+        ]
+        if any(load is None for load in loads):
+            return None
+        return sum(load for load in loads if load is not None)
+
+    @staticmethod
+    def _collect_t_junctions(
+        fittings_layer: QgsVectorLayer,
+        fitting_indices: dict[NewPointLayerFields, int],
+    ) -> list[tuple[str, tuple[str, ...]]]:
+        tee_points: list[tuple[str, tuple[str, ...]]] = []
+        t_piece_type = FittingType.T_PIECE.translated
+        for feature in fittings_layer.getFeatures():
+            fitting_type = ExcelExporter._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.type]
+            )
+            if str(fitting_type or "") != t_piece_type:
+                continue
+            point_designation = ExcelExporter._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.designation]
+            )
+            connected_value = ExcelExporter._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.connected]
+            )
+            if point_designation is None or not connected_value:
+                continue
+            connected_pipes = tuple(
+                designation.strip()
+                for designation in str(connected_value).split(Names.separator)
+                if designation.strip()
+            )
+            tee_points.append((str(point_designation), connected_pipes))
+        return tee_points
+
+    @staticmethod
+    def _classify_t_junctions(
+        tee_points: list[tuple[str, tuple[str, ...]]],
+        pipe_types: dict[str, str],
+        pipe_heating_loads: dict[str, float | None],
+    ) -> dict[str, tuple[int, int, int]]:
+        main_types: set[str] = {PipeType.MAIN.translated, PipeType.FORK.translated}
+        connection_type: str = PipeType.CONN.translated
+        resistance_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+
+        for fitting_designation, pipe_designations in tee_points:
+            connected_pipes: tuple[str, ...] = tuple(sorted(set(pipe_designations)))
+            if len(connected_pipes) != _T_JUNCTION_PIPE_COUNT:
+                log_debug(
+                    f"Could not classify T-piece '{fitting_designation}': "
+                    f"expected {_T_JUNCTION_PIPE_COUNT} connected pipes, "
+                    f"found {len(connected_pipes)}.",
+                    lvl.Warning,
+                )
+                continue
+
+            missing_pipes: set[str] = set(connected_pipes).difference(pipe_types)
+            if missing_pipes:
+                log_debug(
+                    f"Could not classify T-piece '{fitting_designation}': "
+                    f"unknown pipe designations {', '.join(sorted(missing_pipes))}.",
+                    lvl.Warning,
+                )
+                continue
+
+            if all(pipe_types[pipe] in main_types for pipe in connected_pipes):
+                resistance_index: int = 2
+            else:
+                connection_pipes = [
+                    pipe
+                    for pipe in connected_pipes
+                    if pipe_types[pipe] == connection_type
+                ]
+                main_pipes = [
+                    pipe for pipe in connected_pipes if pipe_types[pipe] in main_types
+                ]
+                if (
+                    len(connection_pipes) != _T_JUNCTION_BRANCH_PIPE_COUNT
+                    or len(main_pipes) != _T_JUNCTION_MAIN_PIPE_COUNT
+                ):
+                    log_debug(
+                        f"Could not classify T-piece '{fitting_designation}': "
+                        "connected pipes do not match a supported branch layout.",
+                        lvl.Warning,
+                    )
+                    continue
+
+                branch_load = pipe_heating_loads.get(connection_pipes[0])
+                main_loads = [pipe_heating_loads.get(pipe) for pipe in main_pipes]
+                if branch_load is None or any(load is None for load in main_loads):
+                    log_debug(
+                        f"Could not classify T-piece '{fitting_designation}': "
+                        "heating load is missing from one or more connected pipes.",
+                        lvl.Warning,
+                    )
+                    continue
+
+                main_load = max(load for load in main_loads if load is not None)
+                resistance_index = 1 if branch_load < main_load else 0
+
+            fitting_suffix = (
+                fitting_designation[1:]
+                if fitting_designation.startswith("T")
+                else ""
+            )
+            assigned_pipes = [
+                pipe for pipe in connected_pipes if pipe[1:] == fitting_suffix
+            ]
+            if len(assigned_pipes) != 1:
+                log_debug(
+                    f"Could not assign T-piece '{fitting_designation}' to one "
+                    "connected pipe row.",
+                    lvl.Warning,
+                )
+                continue
+
+            resistance_counts[assigned_pipes[0]][resistance_index] += (
+                _SINGLE_RESISTANCE_VALUE
+            )
+
+        return {
+            designation: (counts[0], counts[1], counts[2])
+            for designation, counts in resistance_counts.items()
+        }
+
+    @staticmethod
+    def _classify_and_apply_t_junction_resistances(
+        pipes: list[_HandoverRow],
+        tee_points: list[tuple[str, tuple[str, ...]]],
+        house_connection_loads: dict[str, float | None],
+    ) -> list[_HandoverRow]:
+        pipe_types = {pipe.designation: pipe.pipe_type for pipe in pipes}
+        pipe_heating_loads = {
+            pipe.designation: ExcelExporter._total_connected_heat_load(
+                pipe.connected_buildings, house_connection_loads
+            )
+            for pipe in pipes
+        }
+        resistance_counts = ExcelExporter._classify_t_junctions(
+            tee_points, pipe_types, pipe_heating_loads
+        )
+        updated_pipes: list[_HandoverRow] = []
+        for pipe in pipes:
+            strong, weak, t_fork = resistance_counts.get(
+                pipe.designation, (0, 0, 0)
+            )
+            updated_pipes.append(
+                replace(
+                    pipe,
+                    strong_branch_resistance=strong,
+                    weak_branch_resistance=weak,
+                    t_fork_resistance=t_fork,
+                )
+            )
+        return updated_pipes
 
     @staticmethod
     def _selection_references(
@@ -1338,9 +1513,7 @@ class ExcelExporter:
                     f"K{index}",
                     cls._selection_formula(item.connected_buildings, consumer_rows),
                 )
-                cls._add_bend_count_cell(
-                    row, f"M{index}", item.bend_count, style_ids.amount
-                )
+                cls._add_pipe_resistance_cells(row, index, item, style_ids.amount)
                 cls._add_original_diameter_cell(
                     row, f"AJ{index}", item.original_diameter
                 )
@@ -1449,14 +1622,28 @@ class ExcelExporter:
             )
 
     @staticmethod
-    def _add_bend_count_cell(
+    def _add_nonzero_number_cell(
         row: ET.Element,
         reference: str,
-        bend_count: int,
+        value: int,
         style_id: int,
     ) -> None:
-        if bend_count:
-            ExcelExporter._add_number_cell(row, reference, bend_count, style_id)
+        if value:
+            ExcelExporter._add_number_cell(row, reference, value, style_id)
+
+    @classmethod
+    def _add_pipe_resistance_cells(
+        cls, row: ET.Element, index: int, item: _HandoverRow, style_id: int
+    ) -> None:
+        cls._add_nonzero_number_cell(row, f"M{index}", item.bend_count, style_id)
+        for column, resistance in (
+            ("N", item.strong_branch_resistance),
+            ("O", item.weak_branch_resistance),
+            ("P", item.t_fork_resistance),
+        ):
+            cls._add_nonzero_number_cell(
+                row, f"{column}{index}", resistance, style_id
+            )
 
     @staticmethod
     def _add_original_diameter_cell(
