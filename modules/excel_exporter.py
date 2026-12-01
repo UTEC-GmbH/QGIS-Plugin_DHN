@@ -369,19 +369,34 @@ class ExcelExporter:
         if not row_numbers:
             return None
 
-        ranges: list[str] = []
+        occupied_rows = {
+            row_number
+            for building_rows in consumer_rows.values()
+            for row_number in building_rows
+        }
+        ranges: list[tuple[int, int]] = []
         range_start = range_end = row_numbers[0]
         for row_number in row_numbers[1:]:
             if row_number == range_end + 1:
                 range_end = row_number
                 continue
-            ranges.append(f"C{range_start}:C{range_end}")
+            if not any(
+                occupied_row in occupied_rows
+                for occupied_row in range(range_end + 1, row_number)
+            ):
+                range_end = row_number
+                continue
+            ranges.append((range_start, range_end))
             range_start = range_end = row_number
-        ranges.append(f"C{range_start}:C{range_end}")
+        ranges.append((range_start, range_end))
 
-        if len(ranges) == 1:
-            return f"AbnehmerBereich({ranges[0]})"
-        return f"AbnehmerBereich(({', '.join(ranges)}))"
+        references = [
+            f"C{start}" if start == end else f"C{start}:C{end}" for start, end in ranges
+        ]
+
+        if len(references) == 1:
+            return f"AbnehmerBereich({references[0]})"
+        return f"AbnehmerBereich(({', '.join(references)}))"
 
     @staticmethod
     def _field_index(layer: QgsVectorLayer, field_name: str) -> int:

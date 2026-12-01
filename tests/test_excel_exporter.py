@@ -17,12 +17,22 @@ def test_selection_formula_groups_contiguous_consumer_rows() -> None:
     assert formula == "AbnehmerBereich(C9:C10)"
 
 
+def test_selection_formula_uses_single_cell_reference() -> None:
+    formula = ExcelExporter._selection_formula(
+        ("H02-001",),
+        {"H02-001": {9}},
+    )
+
+    assert formula == "AbnehmerBereich(C9)"
+
+
 def test_selection_formula_wraps_disjoint_ranges() -> None:
     formula = ExcelExporter._selection_formula(
         ("H02-001", "H02-002", "H02-003", "H02-004"),
         {
             "H02-001": {9},
             "H02-002": {10},
+            "H02-099": {11},
             "H02-003": {12},
             "H02-004": {13},
         },
@@ -60,5 +70,5 @@ def test_handover_worksheet_writes_selection_as_formula() -> None:
     formula = selection_cell.find(f"{{{_MAIN_NS}}}f")
 
     assert formula is not None
-    assert formula.text == "AbnehmerBereich((C9:C10, C12:C12))"
+    assert formula.text == "AbnehmerBereich(C9:C12)"
     assert selection_cell.find(f"{{{_MAIN_NS}}}is") is None
