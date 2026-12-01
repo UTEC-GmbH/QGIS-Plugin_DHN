@@ -9,38 +9,38 @@
         <translation>Analyse Starten</translation>
     </message>
     <message>
-        <location filename="../UTEC_DHN.py" line="183"/>
+        <location filename="../UTEC_DHN.py" line="184"/>
         <source>Re-do the Excel output</source>
-        <translation>Excel-Zusammenfassung aktualisieren</translation>
+        <translation>Excel-Ausgabe aktualisieren</translation>
     </message>
 </context>
 <context>
     <name>Menu_ToolTip</name>
     <message>
         <location filename="../UTEC_DHN.py" line="167"/>
-        <source>&lt;p&gt;&lt;b&gt;Material Take-off and network analysis for the selected layer&lt;/b&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&apos;font-weight:normal; font-style:normal;&apos;&gt;The selected layer needs to be a line layer.&lt;/span&gt;&lt;/p&gt;</source>
-        <translation>&lt;p&gt;&lt;b&gt;Massenermittlung und Netzwerkanalyse für den gewälten Layer&lt;/b&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&apos;font-weight:normal; font-style:normal;&apos;&gt;Der Gewählte Layer muss ein Linienlayer sein.&lt;/span&gt;&lt;/p&gt;</translation>
+        <source>&lt;div style=&apos;font-weight:normal;&apos;&gt;&lt;p&gt;&lt;b&gt;Run Analysis&lt;/b&gt;&lt;/p&gt;&lt;p&gt;Material Take-off and network analysis. The selected layer needs to be a line layer.&lt;/p&gt;&lt;/div&gt;</source>
+        <translation>&lt;div style=&apos;font-weight:normal;&apos;&gt;&lt;p&gt;&lt;b&gt;Analyse Starten&lt;/b&gt;&lt;/p&gt;&lt;p&gt;Massenermittlung und Netzwerkanalyse für den gewälten Layer. Der Gewählte Layer muss ein Linienlayer sein.&lt;/p&gt;&lt;/div&gt;</translation>
     </message>
     <message>
-        <location filename="../UTEC_DHN.py" line="184"/>
-        <source>&lt;p&gt;&lt;b&gt;Re-do the Excel output&lt;/b&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&apos;font-weight:normal; font-style:normal;&apos;&gt;After manual changes to the new layers, the Excel output needs to be updated. Select the result layers and click this button. The Excel output will be updated.&lt;/span&gt;&lt;/p&gt;</source>
-        <translation>&lt;p&gt;&lt;b&gt;Excel-Ausgabe aktualisieren&lt;/b&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&apos;font-weight:normal; font-style:normal;&apos;&gt;Nach manuellen Änderungen an den Ergebnislayern muss die Excel-Ausgabe aktualisiert werden. Wähle die Ergebnislayer aus und drücke diesen Knopf um die Ausgabe zu aktualisieren.&lt;/span&gt;&lt;/p&gt;</translation>
+        <location filename="../UTEC_DHN.py" line="185"/>
+        <source>&lt;div style=&apos;font-weight:normal;&apos;&gt;&lt;p&gt;&lt;b&gt;Re-do the Excel output&lt;/b&gt;&lt;/p&gt;&lt;p&gt;After manual changes to the new layers, the Excel output needs to be updated. Select the result layers and click this button. The Excel output will be updated.&lt;/p&gt;&lt;/div&gt;</source>
+        <translation>&lt;div style=&apos;font-weight:normal;&apos;&gt;&lt;p&gt;&lt;b&gt;Excel-Ausgabe aktualisieren&lt;/b&gt;&lt;/p&gt;&lt;p&gt;Nach manuellen Änderungen an den neuen Layern muss die Excel-Ausgabe aktualisiert werden. Ergebnislayer auswählen und Knopf drücken. Die Excel-Ausgabe wird aktualisiert.&lt;/p&gt;&lt;/div&gt;</translation>
     </message>
 </context>
 <context>
     <name>UserError</name>
     <message>
-        <location filename="../UTEC_DHN.py" line="440"/>
+        <location filename="../UTEC_DHN.py" line="442"/>
         <source>Please select a single result layer to export.</source>
         <translation>Bitte einen einzelnen Ergebnislayer auswählen.</translation>
     </message>
     <message>
-        <location filename="../UTEC_DHN.py" line="455"/>
+        <location filename="../UTEC_DHN.py" line="457"/>
         <source>The selected layer is not a valid result layer from this plugin.</source>
         <translation>Der gewählte Layer ist kein gültiger Ergebnislayer der Massenermittlung.</translation>
     </message>
     <message>
-        <location filename="../modules/context.py" line="181"/>
+        <location filename="../modules/context.py" line="183"/>
         <source>Project is not saved. Please save the project first.</source>
         <translation>Das Projekt ist noch nicht gespeichert. Bitte das Projekt abspeichern, damit ein Projektordner erstellt wird.</translation>
     </message>
@@ -70,7 +70,7 @@
         <translation>Der gewählte Layer ist kein Linien-Layer. Es können nur Vektorlayer mit Linien-Geometrie verarbeitet werden.</translation>
     </message>
     <message>
-        <location filename="../UTEC_DHN.py" line="446"/>
+        <location filename="../UTEC_DHN.py" line="448"/>
         <source>The selected node is not a layer.</source>
         <translation>Der gewählte Knoten ist kein Layer.</translation>
     </message>
@@ -78,35 +78,32 @@
 <context>
     <name>XlsxExport</name>
     <message>
-        <location filename="../modules/excel_exporter.py" line="45"/>
+        <location filename="../modules/excel_exporter.py" line="850"/>
         <source>Fittings</source>
         <translation>Formteile</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="49"/>
+        <location filename="../modules/excel_exporter.py" line="850"/>
         <source>Pipe Runs</source>
         <translation>Leitungstrassen</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="126"/>
+        <location filename="../modules/excel_exporter.py" line="323"/>
         <source>Summary</source>
         <translation>Zusammenfassung</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="140"/>
-        <source>Count</source>
-        <translation>Anzahl</translation>
-    </message>
-    <message>
+        <location filename="../modules/excel_exporter.py" line="850"/>
         <source>Pipe run length</source>
         <translation>Trassenlänge</translation>
     </message>
     <message>
+        <location filename="../modules/excel_exporter.py" line="850"/>
         <source>Amount</source>
         <translation>Anzahl</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="151"/>
+        <location filename="../modules/excel_exporter.py" line="865"/>
         <source>Total</source>
         <translation>Gesamtergebnis</translation>
     </message>
@@ -114,32 +111,32 @@
 <context>
     <name>cont_FittingType</name>
     <message>
-        <location filename="../modules/constants.py" line="181"/>
+        <location filename="../modules/constants.py" line="182"/>
         <source>House-Connection</source>
         <translation>Hausanschluss</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="182"/>
+        <location filename="../modules/constants.py" line="183"/>
         <source>Bend</source>
         <translation>Bogen</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="183"/>
+        <location filename="../modules/constants.py" line="184"/>
         <source>T-Piece</source>
         <translation>T-Stück</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="184"/>
+        <location filename="../modules/constants.py" line="185"/>
         <source>Connector</source>
         <translation>Muffe</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="185"/>
+        <location filename="../modules/constants.py" line="186"/>
         <source>Reducer</source>
         <translation>Reduzierung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="186"/>
+        <location filename="../modules/constants.py" line="187"/>
         <source>Questionable</source>
         <translation>Fragwürdiger Punkt</translation>
     </message>
@@ -147,47 +144,47 @@
 <context>
     <name>cont_LineLayerFields</name>
     <message>
-        <location filename="../modules/constants.py" line="400"/>
+        <location filename="../modules/constants.py" line="399"/>
         <source>Original ID</source>
         <translation>Original ID</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="404"/>
+        <location filename="../modules/constants.py" line="403"/>
         <source>Original Diameter</source>
         <translation>Original Dimension</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="408"/>
+        <location filename="../modules/constants.py" line="407"/>
         <source>Original Load</source>
         <translation>Original Leistung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="412"/>
+        <location filename="../modules/constants.py" line="411"/>
         <source>Route length</source>
         <translation>Trassenlänge</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="416"/>
+        <location filename="../modules/constants.py" line="415"/>
         <source>Type</source>
         <translation>Typ</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="420"/>
+        <location filename="../modules/constants.py" line="419"/>
         <source>Branch</source>
         <translation>Strang</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="424"/>
+        <location filename="../modules/constants.py" line="423"/>
         <source>Designation</source>
         <translation>Bezeichnung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="428"/>
+        <location filename="../modules/constants.py" line="427"/>
         <source>Connected Buildings</source>
         <translation>Abnehmer an Teilstrecke</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="432"/>
+        <location filename="../modules/constants.py" line="431"/>
         <source>Notes</source>
         <translation>Anmerkungen</translation>
     </message>
@@ -209,26 +206,21 @@
         <source> - Net</source>
         <translation> - Netz</translation>
     </message>
-    <message>
-        <location filename="../modules/constants.py" line="301"/>
-        <source>UTEC_Network</source>
-        <translation>UTEC_Netz</translation>
-    </message>
 </context>
 <context>
     <name>cont_PipeType</name>
     <message>
-        <location filename="../modules/constants.py" line="201"/>
+        <location filename="../modules/constants.py" line="202"/>
         <source>Main Pipe</source>
         <translation>Hauptleitung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="202"/>
+        <location filename="../modules/constants.py" line="203"/>
         <source>Connecting Pipe</source>
         <translation>Anschlussleitung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="203"/>
+        <location filename="../modules/constants.py" line="204"/>
         <source>Main Pipe (Fork)</source>
         <translation>Gabelung</translation>
     </message>
@@ -236,52 +228,52 @@
 <context>
     <name>cont_PointLayerFields</name>
     <message>
-        <location filename="../modules/constants.py" line="336"/>
+        <location filename="../modules/constants.py" line="331"/>
         <source>Type</source>
         <translation>Typ</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="340"/>
+        <location filename="../modules/constants.py" line="335"/>
         <source>Designation</source>
         <translation>Bezeichnung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="344"/>
+        <location filename="../modules/constants.py" line="339"/>
         <source>Diameter 1</source>
         <translation>Dimension 1</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="348"/>
+        <location filename="../modules/constants.py" line="343"/>
         <source>Diameter 2</source>
         <translation>Dimension 2</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="352"/>
+        <location filename="../modules/constants.py" line="347"/>
         <source>Bend-Angle</source>
         <translation>Bogen-Winkel</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="365"/>
+        <location filename="../modules/constants.py" line="359"/>
         <source>Connected Pipes (fid)</source>
         <translation>Verbundene Leitungen (fid)</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="369"/>
+        <location filename="../modules/constants.py" line="363"/>
         <source>Connected Pipes</source>
         <translation>Verbundene Leitungen</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="373"/>
+        <location filename="../modules/constants.py" line="367"/>
         <source>Notes</source>
         <translation>Anmerkungen</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="356"/>
+        <location filename="../modules/constants.py" line="351"/>
         <source>Load - Heating</source>
         <translation>Heizleistung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="360"/>
+        <location filename="../modules/constants.py" line="355"/>
         <source>Load - Water</source>
         <translation>WW-Leistung</translation>
     </message>
@@ -342,12 +334,12 @@
 <context>
     <name>progress_bar</name>
     <message>
-        <location filename="../UTEC_DHN.py" line="310"/>
+        <location filename="../UTEC_DHN.py" line="312"/>
         <source>Performing bulk assessment...</source>
         <translation>Verarbeite Leitungsnetz...</translation>
     </message>
     <message>
-        <location filename="../UTEC_DHN.py" line="345"/>
+        <location filename="../UTEC_DHN.py" line="347"/>
         <source>Classifying pipes...</source>
         <translation>Untersuche Rohrleitungen...</translation>
     </message>
@@ -370,7 +362,7 @@
 <context>
     <name>summary</name>
     <message>
-        <location filename="../UTEC_DHN.py" line="482"/>
+        <location filename="../UTEC_DHN.py" line="484"/>
         <source>Excel export has been updated.</source>
         <translation>Die Excel-Zusammenfassung wurde aktualisiert.</translation>
     </message>

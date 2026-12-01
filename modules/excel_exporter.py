@@ -43,6 +43,7 @@ class _SummaryData:
     fitting_counts: tuple[tuple[str, int], ...]
     detailed_fittings: tuple[tuple[str, int] | None, ...]
     questionable_points: tuple[str, int] | None = None
+    handover_rows: tuple[tuple[str, float] | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -104,12 +105,12 @@ class ExcelExporter:
         sheet_name: str = QCoreApplication.translate("XlsxExport", "Pipe Runs")
         self._write_to_plugin_output_file(pipe_layer, output_path, sheet_name)
 
-        self._write_summary_sheet(output_path, summary_data)
+        self._write_summary_and_handover_sheets(output_path, summary_data)
 
     def _create_summary_data(
         self, fittings_layer: QgsVectorLayer, pipe_layer: QgsVectorLayer
     ) -> _SummaryData:
-        """Aggregate the three summary tables from the exported layers."""
+        """Aggregate the summary tables and handover rows from the exported layers."""
         fitting_indices = {
             field: self._field_index(fittings_layer, field.field_name)
             for field in (
@@ -121,11 +122,17 @@ class ExcelExporter:
         }
         pipe_indices = {
             field: self._field_index(pipe_layer, field.field_name)
-            for field in (NewLineLayerFields.dim, NewLineLayerFields.length)
+            for field in (
+                NewLineLayerFields.dim,
+                NewLineLayerFields.length,
+                NewLineLayerFields.branch,
+                NewLineLayerFields.designation,
+            )
         }
 
         fitting_counts: dict[tuple[str, str], int] = defaultdict(int)
         fitting_type_counts: dict[str, int] = defaultdict(int)
+        handover_pipes: list[tuple[str, str, float]] = []
         questionable_type: str = FittingType.QUESTIONABLE.translated
         questionable_count: int = 0
         bend_type: str = FittingType.BEND.translated
@@ -166,8 +173,26 @@ class ExcelExporter:
             length_value = self._attribute_value(
                 feature, pipe_indices[NewLineLayerFields.length]
             )
-            if length_value is not None:
-                pipe_lengths[diameter] += float(length_value)
+            branch_value = self._attribute_value(
+                feature, pipe_indices[NewLineLayerFields.branch]
+            )
+            designation_value = self._attribute_value(
+                feature, pipe_indices[NewLineLayerFields.designation]
+            )
+            if (
+                length_value is None
+                or branch_value is None
+                or designation_value is None
+            ):
+                raise_runtime_error(
+                    f"Pipe feature {feature.id()} is missing its branch, designation, "
+                    "or route length."
+                )
+            pipe_length = float(length_value)
+            pipe_lengths[diameter] += pipe_length
+            handover_pipes.append(
+                (str(branch_value), str(designation_value), pipe_length)
+            )
 
         pipe_rows = tuple(
             (f"DN {diameter}" if diameter is not None else "", length)
@@ -191,11 +216,51 @@ class ExcelExporter:
             label = f"{fitting_type} / {category}" if category else fitting_type
             detailed_rows.append((label, count))
             previous_fitting_type = fitting_type
+        handover_rows: list[tuple[str, float] | None] = []
+        previous_branch: str | None = None
+        for branch, designation, length in sorted(
+            handover_pipes, key=self._handover_sort_key
+        ):
+            if previous_branch is not None and branch != previous_branch:
+                handover_rows.append(None)
+            handover_rows.append((designation, length))
+            previous_branch = branch
         return _SummaryData(
             pipe_rows,
             fitting_rows,
             tuple(detailed_rows),
             (questionable_type, questionable_count) if questionable_count > 0 else None,
+            tuple(handover_rows),
+        )
+
+    @staticmethod
+    def _handover_sort_key(
+        pipe: tuple[str, str, float],
+    ) -> tuple[int, int, str, str]:
+        """Sort branches in reverse order and each branch from its tip upstream."""
+        branch, designation, _length = pipe
+        match = re.fullmatch(r"([A-Za-z])(\d+)-(\d+)", designation)
+        if match is None:
+            raise_runtime_error(
+                f"Pipe designation '{designation}' is not in the expected format."
+            )
+        try:
+            branch_number = int(branch)
+        except ValueError:
+            raise_runtime_error(
+                f"Pipe feature has invalid branch identifier '{branch}'."
+            )
+
+        if branch_number != int(match.group(2)):
+            raise_runtime_error(
+                f"Pipe feature branch '{branch}' does not match designation "
+                f"'{designation}'."
+            )
+        return (
+            -branch_number,
+            int(match.group(3)),
+            match.group(1).lower(),
+            designation,
         )
 
     @staticmethod
@@ -267,6 +332,42 @@ class ExcelExporter:
             sheets_element.insert(0, summary_sheet)
         return summary_sheet, summary_sheet_path, additions
 
+    def _locate_or_add_handover_sheet(
+        self,
+        sheets_element: ET.Element,
+        relationships_root: ET.Element,
+        content_types_root: ET.Element,
+        sheet_paths: dict[str, str],
+        summary_sheet: ET.Element,
+    ) -> tuple[ET.Element, str, dict[str, bytes]]:
+        """Find or create the handover sheet immediately after the summary."""
+        handover_sheet = next(
+            (sheet for sheet in sheets_element if sheet.get("name") == "Übergabe"),
+            None,
+        )
+        additions: dict[str, bytes] = {}
+        if handover_sheet is None:
+            handover_sheet, handover_sheet_path = self._add_summary_sheet(
+                sheets_element,
+                relationships_root,
+                content_types_root,
+                sheet_paths,
+                "Übergabe",
+            )
+            additions[handover_sheet_path] = b""
+        else:
+            relationship_id = handover_sheet.get(f"{{{_DOCUMENT_REL_NS}}}id")
+            handover_sheet_path = sheet_paths.get(relationship_id or "", "")
+            if not handover_sheet_path:
+                raise_runtime_error(
+                    "Could not locate the existing Excel handover sheet."
+                )
+
+        sheets_element.remove(handover_sheet)
+        insertion_index = list(sheets_element).index(summary_sheet) + 1
+        sheets_element.insert(insertion_index, handover_sheet)
+        return handover_sheet, handover_sheet_path, additions
+
     def _locate_pipe_sheet(
         self,
         sheets_element: ET.Element,
@@ -295,10 +396,10 @@ class ExcelExporter:
             )
         return pipe_sheet, pipe_sheet_path
 
-    def _write_summary_sheet(
+    def _write_summary_and_handover_sheets(
         self, output_path: Path, summary_data: _SummaryData
     ) -> None:
-        """Insert the three formatted summary tables into the workbook."""
+        """Write the formatted summary and handover sheets into the workbook."""
         temp_path: Path | None = None
         try:
             with zipfile.ZipFile(output_path, "r") as source:
@@ -321,13 +422,27 @@ class ExcelExporter:
                 sheet_paths = self._worksheet_paths(sheets_element, relationships_root)
 
                 summary_name: str = QCoreApplication.translate("XlsxExport", "Summary")
-                _, summary_sheet_path, additions = self._locate_or_add_summary_sheet(
+                (
+                    summary_sheet,
+                    summary_sheet_path,
+                    additions,
+                ) = self._locate_or_add_summary_sheet(
                     sheets_element,
                     relationships_root,
                     content_types_root,
                     sheet_paths,
                     summary_name,
                 )
+                _handover_sheet, handover_sheet_path, handover_additions = (
+                    self._locate_or_add_handover_sheet(
+                        sheets_element,
+                        relationships_root,
+                        content_types_root,
+                        sheet_paths,
+                        summary_sheet,
+                    )
+                )
+                additions.update(handover_additions)
 
                 _pipe_sheet, pipe_sheet_path = self._locate_pipe_sheet(
                     sheets_element, sheet_paths
@@ -355,10 +470,14 @@ class ExcelExporter:
                         summary_data,
                         style_ids,
                     ),
+                    handover_sheet_path: self._handover_worksheet_xml(
+                        summary_data.handover_rows,
+                        style_ids,
+                    ),
                 }
 
                 for path in sheet_paths.values():
-                    if path == summary_sheet_path:
+                    if path in {summary_sheet_path, handover_sheet_path}:
                         continue
                     sheet_root = (
                         pipe_sheet_root
@@ -368,8 +487,8 @@ class ExcelExporter:
                     self._hide_grid_lines(sheet_root)
                     replacements[path] = self._xml_bytes(sheet_root, _MAIN_NS)
 
-                if summary_sheet_path in additions:
-                    additions[summary_sheet_path] = replacements.pop(summary_sheet_path)
+                for path in additions:
+                    additions[path] = replacements.pop(path)
 
                 with tempfile.NamedTemporaryFile(
                     dir=output_path.parent,
@@ -472,6 +591,7 @@ class ExcelExporter:
             },
         )
         sheets_element.insert(0, sheet)
+        sheet_paths[relationship_id] = sheet_path
 
         part_name = f"/{sheet_path}"
         if not any(
@@ -562,6 +682,7 @@ class ExcelExporter:
         bold: bool,
         number_format: bool,
         horizontal: str | None = None,
+        wrap_text: bool = False,
     ) -> int:
         """Find an existing cell style or add a new one; return its index."""
         attributes = {
@@ -572,21 +693,20 @@ class ExcelExporter:
             "xfId": "0",
             "applyFont": "1" if bold else None,
             "applyNumberFormat": "1" if number_format else None,
-            "applyAlignment": "1" if horizontal is not None else None,
+            "applyAlignment": "1" if horizontal is not None or wrap_text else None,
         }
         for index, style in enumerate(cell_styles):
             alignment = style.find(ExcelExporter._tag(_MAIN_NS, "alignment"))
             alignment_value = (
-                alignment.get("horizontal") if alignment is not None else None
+                (alignment.get("horizontal"), alignment.get("wrapText") == "1")
+                if alignment is not None
+                else (None, False)
             )
-            if (
-                all(
-                    style.get(key) == value
-                    for key, value in attributes.items()
-                    if value is not None
-                )
-                and alignment_value == horizontal
-            ):
+            if all(
+                style.get(key) == value
+                for key, value in attributes.items()
+                if value is not None
+            ) and alignment_value == (horizontal, wrap_text):
                 return index
         style_attrs = {
             key: value for key, value in attributes.items() if value is not None
@@ -595,11 +715,16 @@ class ExcelExporter:
         cell_style = ET.SubElement(
             cell_styles, ExcelExporter._tag(_MAIN_NS, "xf"), style_attrs
         )
-        if horizontal is not None:
+        if horizontal is not None or wrap_text:
+            alignment_attributes = {}
+            if horizontal is not None:
+                alignment_attributes["horizontal"] = horizontal
+            if wrap_text:
+                alignment_attributes["wrapText"] = "1"
             ET.SubElement(
                 cell_style,
                 ExcelExporter._tag(_MAIN_NS, "alignment"),
-                {"horizontal": horizontal},
+                alignment_attributes,
             )
         cell_styles.set("count", str(len(cell_styles)))
         return style_id
@@ -693,6 +818,7 @@ class ExcelExporter:
             bold=True,
             number_format=False,
             horizontal="left",
+            wrap_text=True,
         )
         header_right_style = foas(
             cell_xfs,
@@ -701,6 +827,7 @@ class ExcelExporter:
             bold=True,
             number_format=False,
             horizontal="right",
+            wrap_text=True,
         )
         length_style = foas(cell_xfs, 0, format_id, bold=False, number_format=True)
         bold_length_style = foas(
@@ -917,6 +1044,91 @@ class ExcelExporter:
                     bold_value_style=style_ids.bold_amount,
                 ),
             )
+
+        ET.SubElement(
+            root,
+            cls._tag(_MAIN_NS, "pageMargins"),
+            {
+                "left": "0.7",
+                "right": "0.7",
+                "top": "0.75",
+                "bottom": "0.75",
+                "header": "0.3",
+                "footer": "0.3",
+            },
+        )
+        return cls._xml_bytes(root, _MAIN_NS)
+
+    @classmethod
+    def _handover_worksheet_xml(
+        cls,
+        handover_rows: tuple[tuple[str, float] | None, ...],
+        style_ids: _StyleIds,
+    ) -> bytes:
+        """Create the handover worksheet."""
+        hr = 8  # Header row for the handover table
+        last_row: int = 3 + len(handover_rows)
+        root = ET.Element(cls._tag(_MAIN_NS, "worksheet"))
+        ET.SubElement(
+            root,
+            cls._tag(_MAIN_NS, "dimension"),
+            {"ref": f"B{hr}:R{last_row}"},
+        )
+        views = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetViews"))
+        ET.SubElement(
+            views,
+            cls._tag(_MAIN_NS, "sheetView"),
+            {"workbookViewId": "0", "showGridLines": "0"},
+        )
+        ET.SubElement(
+            root,
+            cls._tag(_MAIN_NS, "sheetFormatPr"),
+            {"defaultRowHeight": "15"},
+        )
+        columns = ET.SubElement(root, cls._tag(_MAIN_NS, "cols"))
+        # Spalten B bis R (2 bis 18) auf 14 Zeichen Breite setzen
+        for column, width in ((f"{c}", "14") for c in range(2, 18)):
+            ET.SubElement(
+                columns,
+                cls._tag(_MAIN_NS, "col"),
+                {
+                    "min": column,
+                    "max": column,
+                    "width": width,
+                    "customWidth": "1",
+                },
+            )
+
+        sheet_data = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetData"))
+        head = ET.SubElement(sheet_data, cls._tag(_MAIN_NS, "row"), {"r": f"{hr}"})
+        cls._add_text_cell(head, f"B{hr}", "Teilstrecke", style_ids.header_left)
+        cls._add_text_cell(head, f"C{hr}", "Abnehmer", style_ids.header_left)
+        cls._add_text_cell(head, f"D{hr}", "Trassenlänge", style_ids.header_right)
+        cls._add_text_cell(head, f"E{hr}", "Heizleistung", style_ids.header_right)
+        cls._add_text_cell(head, f"F{hr}", "Summe Heizleistung", style_ids.header_right)
+        cls._add_text_cell(head, f"G{hr}", "WW-Leistung", style_ids.header_right)
+        cls._add_text_cell(head, f"H{hr}", "Summe WW-Leistung", style_ids.header_right)
+        cls._add_text_cell(head, f"I{hr}", "Anzahl Abnehmer", style_ids.header_right)
+        cls._add_text_cell(head, f"J{hr}", "Summe Abnehmer", style_ids.header_right)
+        cls._add_text_cell(head, f"K{hr}", "Auswahl Abnehmer", style_ids.header_right)
+        cls._add_text_cell(head, f"L{hr}", "maßgebender Strang", style_ids.header_right)
+        cls._add_text_cell(head, f"M{hr}", "Bogen", style_ids.header_right)
+        cls._add_text_cell(head, f"N{hr}", "Zweig stark", style_ids.header_right)
+        cls._add_text_cell(head, f"O{hr}", "Zweig schwach", style_ids.header_right)
+        cls._add_text_cell(head, f"P{hr}", "T-Gabel", style_ids.header_right)
+        cls._add_text_cell(head, f"Q{hr}", "Armatur Anzahl", style_ids.header_right)
+        cls._add_text_cell(head, f"R{hr}", "Armatur Typ", style_ids.header_right)
+
+        for index, item in enumerate(handover_rows, start=9):
+            row = ET.SubElement(
+                sheet_data,
+                cls._tag(_MAIN_NS, "row"),
+                {"r": str(index)},
+            )
+            if item is not None:
+                designation, length = item
+                cls._add_text_cell(row, f"B{index}", designation)
+                cls._add_number_cell(row, f"D{index}", length, style_ids.length)
 
         ET.SubElement(
             root,
