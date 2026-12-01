@@ -87,9 +87,16 @@ class TIntersectionAnalyzer(FeatureCreator):
             # fmt: off
             note: str = QCoreApplication.translate("feature_note", "Bend in main pipe (behind T-piece)")  # noqa: E501
             # fmt: on
-            created_count += self.create_bend(
-                point, pipe_analysis.main_pipe, bend_angle, note
-            )
+            bend_pipe: QgsFeature = pipe_analysis.main_pipe[0]
+            if self.dim_field_name:
+                dimensioned_main_pipes: list[tuple[int, QgsFeature]] = [
+                    (int(feature.attribute(self.dim_field_name)), feature)
+                    for feature in pipe_analysis.main_pipe
+                    if feature.attribute(self.dim_field_name) is not None
+                ]
+                if dimensioned_main_pipes:
+                    bend_pipe = max(dimensioned_main_pipes, key=lambda item: item[0])[1]
+            created_count += self.create_bend(point, [bend_pipe], bend_angle, note)
 
         # Build the note with main pipe IDs and dimensions
         note_parts: list[str] = []
