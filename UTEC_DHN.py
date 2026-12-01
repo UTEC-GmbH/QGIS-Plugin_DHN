@@ -164,7 +164,8 @@ class DHN(QObject):
         # fmt: off
         # ruff: noqa: E501
         button: str = QCoreApplication.translate("Menu_Button", "Run Analysis")
-        tool_tip_text: str = QCoreApplication.translate("Menu_ToolTip", "<p><b>Material Take-off and network analysis for the selected layer</b></p><p><span style='font-weight:normal; font-style:normal;'>The selected layer needs to be a line layer.</span></p>")
+        tool_tip_text: str = QCoreApplication.translate("Menu_ToolTip", "<div style='font-weight:normal;'><p><b>Run Analysis</b></p><p>Material Take-off and network analysis. The selected layer needs to be a line layer.</p></div>")
+        # <div style='font-weight:normal;'><p><b>Analyse Starten</b></p><p>Massenermittlung und Netzwerkanalyse für den gewälten Layer. Der Gewählte Layer muss ein Linienlayer sein.</p></div>
         # fmt: on
         mto_action = self.add_action(
             icon=ICONS.main_menu_run,
@@ -181,7 +182,8 @@ class DHN(QObject):
         # fmt: off
         # ruff: noqa: E501
         button: str = QCoreApplication.translate("Menu_Button", "Re-do the Excel output")
-        tool_tip_text: str = QCoreApplication.translate("Menu_ToolTip", "<p><b>Re-do the Excel output</b></p><p><span style='font-weight:normal; font-style:normal;'>After manual changes to the new layers, the Excel output needs to be updated. Select the result layers and click this button. The Excel output will be updated.</span></p>")
+        tool_tip_text: str = QCoreApplication.translate("Menu_ToolTip", "<div style='font-weight:normal;'><p><b>Re-do the Excel output</b></p><p>After manual changes to the new layers, the Excel output needs to be updated. Select the result layers and click this button. The Excel output will be updated.</p></div>")
+        # <div style='font-weight:normal;'><p><b>Excel-Ausgabe aktualisieren</b></p><p>Nach manuellen Änderungen an den neuen Layern muss die Excel-Ausgabe aktualisiert werden. Ergebnislayer auswählen und Knopf drücken. Die Excel-Ausgabe wird aktualisiert.</p></div>
         # fmt: on
         excel_action = self.add_action(
             icon=ICONS.main_menu_excel,

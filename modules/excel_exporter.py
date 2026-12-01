@@ -9,7 +9,7 @@ import re
 import tempfile
 import zipfile
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -27,6 +27,7 @@ from .constants import (
     Names,
     NewLineLayerFields,
     NewPointLayerFields,
+    PipeType,
 )
 from .context import PluginContext
 from .logs_and_errors import log_debug, lvl, raise_runtime_error
@@ -35,6 +36,26 @@ _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _DOCUMENT_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+_T_JUNCTION_PIPE_COUNT = 3
+_T_JUNCTION_BRANCH_PIPE_COUNT = 1
+_T_JUNCTION_MAIN_PIPE_COUNT = 2
+_SINGLE_RESISTANCE_VALUE = 2
+
+
+@dataclass(frozen=True)
+class _HandoverRow:
+    branch: str
+    designation: str
+    length: float
+    consumer: str | None
+    heat_load: float | None
+    bend_count: int
+    connected_buildings: tuple[str, ...] = ()
+    original_diameter: int | None = None
+    pipe_type: str = ""
+    strong_branch_resistance: int = 0
+    weak_branch_resistance: int = 0
+    t_fork_resistance: int = 0
 
 
 @dataclass(frozen=True)
@@ -43,6 +64,7 @@ class _SummaryData:
     fitting_counts: tuple[tuple[str, int], ...]
     detailed_fittings: tuple[tuple[str, int] | None, ...]
     questionable_points: tuple[str, int] | None = None
+    handover_rows: tuple[_HandoverRow | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -52,6 +74,7 @@ class _StyleIds:
     header_right: int
     length: int
     bold_length: int
+    heat_load: int
     amount: int
     bold_amount: int
 
@@ -104,12 +127,12 @@ class ExcelExporter:
         sheet_name: str = QCoreApplication.translate("XlsxExport", "Pipe Runs")
         self._write_to_plugin_output_file(pipe_layer, output_path, sheet_name)
 
-        self._write_summary_sheet(output_path, summary_data)
+        self._write_summary_and_handover_sheets(output_path, summary_data)
 
     def _create_summary_data(
         self, fittings_layer: QgsVectorLayer, pipe_layer: QgsVectorLayer
     ) -> _SummaryData:
-        """Aggregate the three summary tables from the exported layers."""
+        """Aggregate the summary tables and handover rows from the exported layers."""
         fitting_indices = {
             field: self._field_index(fittings_layer, field.field_name)
             for field in (
@@ -117,23 +140,62 @@ class ExcelExporter:
                 NewPointLayerFields.dim_1,
                 NewPointLayerFields.dim_2,
                 NewPointLayerFields.angle,
+                NewPointLayerFields.designation,
+                NewPointLayerFields.load_heat,
+                NewPointLayerFields.connected,
             )
         }
         pipe_indices = {
             field: self._field_index(pipe_layer, field.field_name)
-            for field in (NewLineLayerFields.dim, NewLineLayerFields.length)
+            for field in (
+                NewLineLayerFields.dim,
+                NewLineLayerFields.length,
+                NewLineLayerFields.branch,
+                NewLineLayerFields.designation,
+                NewLineLayerFields.type,
+                NewLineLayerFields.conn_buildings,
+            )
         }
 
+        tee_points = self._collect_t_junctions(fittings_layer, fitting_indices)
         fitting_counts: dict[tuple[str, str], int] = defaultdict(int)
         fitting_type_counts: dict[str, int] = defaultdict(int)
+        house_connection_loads: dict[str, float | None] = {}
+        bend_counts: dict[str, int] = defaultdict(int)
+        handover_pipes: list[_HandoverRow] = []
         questionable_type: str = FittingType.QUESTIONABLE.translated
         questionable_count: int = 0
         bend_type: str = FittingType.BEND.translated
+        house_connection_type: str = FittingType.HOUSE_CONN.translated
         for feature in fittings_layer.getFeatures():
             fitting_type_value = self._attribute_value(
                 feature, fitting_indices[NewPointLayerFields.type]
             )
             fitting_type: str = str(fitting_type_value or "")
+
+            if fitting_type == house_connection_type:
+                designation_value = self._attribute_value(
+                    feature, fitting_indices[NewPointLayerFields.designation]
+                )
+                if designation_value is not None:
+                    load_value = self._attribute_value(
+                        feature, fitting_indices[NewPointLayerFields.load_heat]
+                    )
+                    house_connection_loads[str(designation_value)] = (
+                        float(load_value) if load_value is not None else None
+                    )
+            elif fitting_type == bend_type:
+                connected_value = self._attribute_value(
+                    feature, fitting_indices[NewPointLayerFields.connected]
+                )
+                if connected_value:
+                    connected_designations = {
+                        designation.strip()
+                        for designation in str(connected_value).split(Names.separator)
+                        if designation.strip()
+                    }
+                    for designation in connected_designations:
+                        bend_counts[designation] += 1
 
             if fitting_type == questionable_type:
                 questionable_count += 1
@@ -166,8 +228,70 @@ class ExcelExporter:
             length_value = self._attribute_value(
                 feature, pipe_indices[NewLineLayerFields.length]
             )
-            if length_value is not None:
-                pipe_lengths[diameter] += float(length_value)
+            branch_value = self._attribute_value(
+                feature, pipe_indices[NewLineLayerFields.branch]
+            )
+            designation_value = self._attribute_value(
+                feature, pipe_indices[NewLineLayerFields.designation]
+            )
+            pipe_type_value = self._attribute_value(
+                feature, pipe_indices[NewLineLayerFields.type]
+            )
+            if (
+                length_value is None
+                or branch_value is None
+                or designation_value is None
+                or pipe_type_value is None
+            ):
+                raise_runtime_error(
+                    f"Pipe feature {feature.id()} is missing its branch, designation, "
+                    "type, or route length."
+                )
+            pipe_length = float(length_value)
+            pipe_lengths[diameter] += pipe_length
+            designation = str(designation_value)
+            consumer: str | None = None
+            heat_load: float | None = None
+            connected_buildings_value = self._attribute_value(
+                feature, pipe_indices[NewLineLayerFields.conn_buildings]
+            )
+            connected_buildings = (
+                tuple(
+                    value.strip()
+                    for value in str(connected_buildings_value).split(Names.separator)
+                    if value.strip()
+                )
+                if connected_buildings_value
+                else ()
+            )
+            if pipe_type_value == PipeType.CONN.translated:
+                if connected_buildings:
+                    consumer = Names.separator.join(connected_buildings)
+                elif re.fullmatch(r"a\d+-\d+", designation):
+                    consumer = f"H{designation[1:]}"
+                    connected_buildings = (consumer,)
+            if pipe_type_value == PipeType.CONN.translated:
+                heat_load = self._total_connected_heat_load(
+                    connected_buildings, house_connection_loads
+                )
+
+            handover_pipes.append(
+                _HandoverRow(
+                    branch=str(branch_value),
+                    designation=designation,
+                    length=pipe_length,
+                    consumer=consumer,
+                    heat_load=heat_load,
+                    bend_count=2 * bend_counts.get(designation, 0),
+                    connected_buildings=connected_buildings,
+                    original_diameter=diameter,
+                    pipe_type=str(pipe_type_value),
+                )
+            )
+
+        handover_pipes = self._classify_and_apply_t_junction_resistances(
+            handover_pipes, tee_points, house_connection_loads
+        )
 
         pipe_rows = tuple(
             (f"DN {diameter}" if diameter is not None else "", length)
@@ -191,12 +315,289 @@ class ExcelExporter:
             label = f"{fitting_type} / {category}" if category else fitting_type
             detailed_rows.append((label, count))
             previous_fitting_type = fitting_type
+        handover_rows: list[_HandoverRow | None] = []
+        previous_branch: str | None = None
+        for handover_row in sorted(handover_pipes, key=self._handover_sort_key):
+            if previous_branch is not None and handover_row.branch != previous_branch:
+                handover_rows.append(None)
+            handover_rows.append(handover_row)
+            previous_branch = handover_row.branch
         return _SummaryData(
             pipe_rows,
             fitting_rows,
             tuple(detailed_rows),
             (questionable_type, questionable_count) if questionable_count > 0 else None,
+            tuple(handover_rows),
         )
+
+    @staticmethod
+    def _handover_sort_key(
+        pipe: _HandoverRow,
+    ) -> tuple[int, int, str, str]:
+        """Sort branches in reverse order and each branch from its tip upstream."""
+        branch, designation = pipe.branch, pipe.designation
+        match = re.fullmatch(r"([A-Za-z])(\d+)-(\d+)", designation)
+        if match is None:
+            raise_runtime_error(
+                f"Pipe designation '{designation}' is not in the expected format."
+            )
+        try:
+            branch_number = int(branch)
+        except ValueError:
+            raise_runtime_error(
+                f"Pipe feature has invalid branch identifier '{branch}'."
+            )
+
+        if branch_number != int(match.group(2)):
+            raise_runtime_error(
+                f"Pipe feature branch '{branch}' does not match designation "
+                f"'{designation}'."
+            )
+        return (
+            -branch_number,
+            int(match.group(3)),
+            match.group(1).lower(),
+            designation,
+        )
+
+    @staticmethod
+    def _total_connected_heat_load(
+        connected_buildings: tuple[str, ...],
+        house_connection_loads: dict[str, float | None],
+    ) -> float | None:
+        if not connected_buildings:
+            return None
+        loads = [
+            house_connection_loads.get(building) for building in connected_buildings
+        ]
+        if any(load is None for load in loads):
+            return None
+        return sum(load for load in loads if load is not None)
+
+    @staticmethod
+    def _collect_t_junctions(
+        fittings_layer: QgsVectorLayer,
+        fitting_indices: dict[NewPointLayerFields, int],
+    ) -> list[tuple[str, tuple[str, ...]]]:
+        tee_points: list[tuple[str, tuple[str, ...]]] = []
+        t_piece_type = FittingType.T_PIECE.translated
+        for feature in fittings_layer.getFeatures():
+            fitting_type = ExcelExporter._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.type]
+            )
+            if str(fitting_type or "") != t_piece_type:
+                continue
+            point_designation = ExcelExporter._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.designation]
+            )
+            connected_value = ExcelExporter._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.connected]
+            )
+            if point_designation is None or not connected_value:
+                continue
+            connected_pipes = tuple(
+                designation.strip()
+                for designation in str(connected_value).split(Names.separator)
+                if designation.strip()
+            )
+            tee_points.append((str(point_designation), connected_pipes))
+        return tee_points
+
+    @staticmethod
+    def _classify_t_junctions(
+        tee_points: list[tuple[str, tuple[str, ...]]],
+        pipe_types: dict[str, str],
+        pipe_heating_loads: dict[str, float | None],
+    ) -> dict[str, tuple[int, int, int]]:
+        main_types: set[str] = {PipeType.MAIN.translated, PipeType.FORK.translated}
+        connection_type: str = PipeType.CONN.translated
+        resistance_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+
+        for fitting_designation, pipe_designations in tee_points:
+            connected_pipes: tuple[str, ...] = tuple(sorted(set(pipe_designations)))
+            if len(connected_pipes) != _T_JUNCTION_PIPE_COUNT:
+                log_debug(
+                    f"Could not classify T-piece '{fitting_designation}': "
+                    f"expected {_T_JUNCTION_PIPE_COUNT} connected pipes, "
+                    f"found {len(connected_pipes)}.",
+                    lvl.Warning,
+                )
+                continue
+
+            missing_pipes: set[str] = set(connected_pipes).difference(pipe_types)
+            if missing_pipes:
+                log_debug(
+                    f"Could not classify T-piece '{fitting_designation}': "
+                    f"unknown pipe designations {', '.join(sorted(missing_pipes))}.",
+                    lvl.Warning,
+                )
+                continue
+
+            if all(pipe_types[pipe] in main_types for pipe in connected_pipes):
+                resistance_index: int = 2
+            else:
+                connection_pipes = [
+                    pipe
+                    for pipe in connected_pipes
+                    if pipe_types[pipe] == connection_type
+                ]
+                main_pipes = [
+                    pipe for pipe in connected_pipes if pipe_types[pipe] in main_types
+                ]
+                if (
+                    len(connection_pipes) != _T_JUNCTION_BRANCH_PIPE_COUNT
+                    or len(main_pipes) != _T_JUNCTION_MAIN_PIPE_COUNT
+                ):
+                    log_debug(
+                        f"Could not classify T-piece '{fitting_designation}': "
+                        "connected pipes do not match a supported branch layout.",
+                        lvl.Warning,
+                    )
+                    continue
+
+                branch_load = pipe_heating_loads.get(connection_pipes[0])
+                main_loads = [pipe_heating_loads.get(pipe) for pipe in main_pipes]
+                if branch_load is None or any(load is None for load in main_loads):
+                    log_debug(
+                        f"Could not classify T-piece '{fitting_designation}': "
+                        "heating load is missing from one or more connected pipes.",
+                        lvl.Warning,
+                    )
+                    continue
+
+                main_load = max(load for load in main_loads if load is not None)
+                resistance_index = 1 if branch_load < main_load else 0
+
+            fitting_suffix = (
+                fitting_designation[1:]
+                if fitting_designation.startswith("T")
+                else ""
+            )
+            assigned_pipes = [
+                pipe for pipe in connected_pipes if pipe[1:] == fitting_suffix
+            ]
+            if len(assigned_pipes) != 1:
+                log_debug(
+                    f"Could not assign T-piece '{fitting_designation}' to one "
+                    "connected pipe row.",
+                    lvl.Warning,
+                )
+                continue
+
+            resistance_counts[assigned_pipes[0]][resistance_index] += (
+                _SINGLE_RESISTANCE_VALUE
+            )
+
+        return {
+            designation: (counts[0], counts[1], counts[2])
+            for designation, counts in resistance_counts.items()
+        }
+
+    @staticmethod
+    def _classify_and_apply_t_junction_resistances(
+        pipes: list[_HandoverRow],
+        tee_points: list[tuple[str, tuple[str, ...]]],
+        house_connection_loads: dict[str, float | None],
+    ) -> list[_HandoverRow]:
+        pipe_types = {pipe.designation: pipe.pipe_type for pipe in pipes}
+        pipe_heating_loads = {
+            pipe.designation: ExcelExporter._total_connected_heat_load(
+                pipe.connected_buildings, house_connection_loads
+            )
+            for pipe in pipes
+        }
+        resistance_counts = ExcelExporter._classify_t_junctions(
+            tee_points, pipe_types, pipe_heating_loads
+        )
+        updated_pipes: list[_HandoverRow] = []
+        for pipe in pipes:
+            strong, weak, t_fork = resistance_counts.get(
+                pipe.designation, (0, 0, 0)
+            )
+            updated_pipes.append(
+                replace(
+                    pipe,
+                    strong_branch_resistance=strong,
+                    weak_branch_resistance=weak,
+                    t_fork_resistance=t_fork,
+                )
+            )
+        return updated_pipes
+
+    @staticmethod
+    def _selection_references(
+        connected_buildings: tuple[str, ...],
+        consumer_rows: dict[str, set[int]],
+        column: str,
+    ) -> tuple[str, ...]:
+        missing_buildings: set[str] = set(connected_buildings).difference(consumer_rows)
+        if missing_buildings:
+            raise_runtime_error(
+                "Connected buildings have no corresponding Abnehmer rows: "
+                f"{', '.join(sorted(missing_buildings))}."
+            )
+
+        row_numbers = sorted(
+            {
+                row_number
+                for building in connected_buildings
+                for row_number in consumer_rows[building]
+            }
+        )
+        if not row_numbers:
+            return ()
+
+        occupied_rows = {
+            row_number
+            for building_rows in consumer_rows.values()
+            for row_number in building_rows
+        }
+        ranges: list[tuple[int, int]] = []
+        range_start = range_end = row_numbers[0]
+        for row_number in row_numbers[1:]:
+            if row_number == range_end + 1:
+                range_end = row_number
+                continue
+            if not any(
+                occupied_row in occupied_rows
+                for occupied_row in range(range_end + 1, row_number)
+            ):
+                range_end = row_number
+                continue
+            ranges.append((range_start, range_end))
+            range_start = range_end = row_number
+        ranges.append((range_start, range_end))
+
+        references = [
+            f"{column}{start}" if start == end else f"{column}{start}:{column}{end}"
+            for start, end in ranges
+        ]
+        return tuple(references)
+
+    @classmethod
+    def _selection_formula(
+        cls,
+        connected_buildings: tuple[str, ...],
+        consumer_rows: dict[str, set[int]],
+    ) -> str | None:
+        references = cls._selection_references(connected_buildings, consumer_rows, "C")
+        if not references:
+            return None
+        if len(references) == 1:
+            return f"AbnehmerBereich({references[0]})"
+        return f"AbnehmerBereich(({', '.join(references)}))"
+
+    @classmethod
+    def _sum_formula(
+        cls,
+        connected_buildings: tuple[str, ...],
+        consumer_rows: dict[str, set[int]],
+        column: str,
+    ) -> str | None:
+        references = cls._selection_references(
+            connected_buildings, consumer_rows, column
+        )
+        return f"SUM({', '.join(references)})" if references else None
 
     @staticmethod
     def _field_index(layer: QgsVectorLayer, field_name: str) -> int:
@@ -267,6 +668,42 @@ class ExcelExporter:
             sheets_element.insert(0, summary_sheet)
         return summary_sheet, summary_sheet_path, additions
 
+    def _locate_or_add_handover_sheet(
+        self,
+        sheets_element: ET.Element,
+        relationships_root: ET.Element,
+        content_types_root: ET.Element,
+        sheet_paths: dict[str, str],
+        summary_sheet: ET.Element,
+    ) -> tuple[ET.Element, str, dict[str, bytes]]:
+        """Find or create the handover sheet immediately after the summary."""
+        handover_sheet = next(
+            (sheet for sheet in sheets_element if sheet.get("name") == "Übergabe"),
+            None,
+        )
+        additions: dict[str, bytes] = {}
+        if handover_sheet is None:
+            handover_sheet, handover_sheet_path = self._add_summary_sheet(
+                sheets_element,
+                relationships_root,
+                content_types_root,
+                sheet_paths,
+                "Übergabe",
+            )
+            additions[handover_sheet_path] = b""
+        else:
+            relationship_id = handover_sheet.get(f"{{{_DOCUMENT_REL_NS}}}id")
+            handover_sheet_path = sheet_paths.get(relationship_id or "", "")
+            if not handover_sheet_path:
+                raise_runtime_error(
+                    "Could not locate the existing Excel handover sheet."
+                )
+
+        sheets_element.remove(handover_sheet)
+        insertion_index = list(sheets_element).index(summary_sheet) + 1
+        sheets_element.insert(insertion_index, handover_sheet)
+        return handover_sheet, handover_sheet_path, additions
+
     def _locate_pipe_sheet(
         self,
         sheets_element: ET.Element,
@@ -295,10 +732,10 @@ class ExcelExporter:
             )
         return pipe_sheet, pipe_sheet_path
 
-    def _write_summary_sheet(
+    def _write_summary_and_handover_sheets(
         self, output_path: Path, summary_data: _SummaryData
     ) -> None:
-        """Insert the three formatted summary tables into the workbook."""
+        """Write the formatted summary and handover sheets into the workbook."""
         temp_path: Path | None = None
         try:
             with zipfile.ZipFile(output_path, "r") as source:
@@ -321,13 +758,27 @@ class ExcelExporter:
                 sheet_paths = self._worksheet_paths(sheets_element, relationships_root)
 
                 summary_name: str = QCoreApplication.translate("XlsxExport", "Summary")
-                _, summary_sheet_path, additions = self._locate_or_add_summary_sheet(
+                (
+                    summary_sheet,
+                    summary_sheet_path,
+                    additions,
+                ) = self._locate_or_add_summary_sheet(
                     sheets_element,
                     relationships_root,
                     content_types_root,
                     sheet_paths,
                     summary_name,
                 )
+                _handover_sheet, handover_sheet_path, handover_additions = (
+                    self._locate_or_add_handover_sheet(
+                        sheets_element,
+                        relationships_root,
+                        content_types_root,
+                        sheet_paths,
+                        summary_sheet,
+                    )
+                )
+                additions.update(handover_additions)
 
                 _pipe_sheet, pipe_sheet_path = self._locate_pipe_sheet(
                     sheets_element, sheet_paths
@@ -355,10 +806,14 @@ class ExcelExporter:
                         summary_data,
                         style_ids,
                     ),
+                    handover_sheet_path: self._handover_worksheet_xml(
+                        summary_data.handover_rows,
+                        style_ids,
+                    ),
                 }
 
                 for path in sheet_paths.values():
-                    if path == summary_sheet_path:
+                    if path in {summary_sheet_path, handover_sheet_path}:
                         continue
                     sheet_root = (
                         pipe_sheet_root
@@ -368,8 +823,8 @@ class ExcelExporter:
                     self._hide_grid_lines(sheet_root)
                     replacements[path] = self._xml_bytes(sheet_root, _MAIN_NS)
 
-                if summary_sheet_path in additions:
-                    additions[summary_sheet_path] = replacements.pop(summary_sheet_path)
+                for path in additions:
+                    additions[path] = replacements.pop(path)
 
                 with tempfile.NamedTemporaryFile(
                     dir=output_path.parent,
@@ -472,6 +927,7 @@ class ExcelExporter:
             },
         )
         sheets_element.insert(0, sheet)
+        sheet_paths[relationship_id] = sheet_path
 
         part_name = f"/{sheet_path}"
         if not any(
@@ -562,6 +1018,7 @@ class ExcelExporter:
         bold: bool,
         number_format: bool,
         horizontal: str | None = None,
+        wrap_text: bool = False,
     ) -> int:
         """Find an existing cell style or add a new one; return its index."""
         attributes = {
@@ -572,21 +1029,20 @@ class ExcelExporter:
             "xfId": "0",
             "applyFont": "1" if bold else None,
             "applyNumberFormat": "1" if number_format else None,
-            "applyAlignment": "1" if horizontal is not None else None,
+            "applyAlignment": "1" if horizontal is not None or wrap_text else None,
         }
         for index, style in enumerate(cell_styles):
             alignment = style.find(ExcelExporter._tag(_MAIN_NS, "alignment"))
             alignment_value = (
-                alignment.get("horizontal") if alignment is not None else None
+                (alignment.get("horizontal"), alignment.get("wrapText") == "1")
+                if alignment is not None
+                else (None, False)
             )
-            if (
-                all(
-                    style.get(key) == value
-                    for key, value in attributes.items()
-                    if value is not None
-                )
-                and alignment_value == horizontal
-            ):
+            if all(
+                style.get(key) == value
+                for key, value in attributes.items()
+                if value is not None
+            ) and alignment_value == (horizontal, wrap_text):
                 return index
         style_attrs = {
             key: value for key, value in attributes.items() if value is not None
@@ -595,11 +1051,16 @@ class ExcelExporter:
         cell_style = ET.SubElement(
             cell_styles, ExcelExporter._tag(_MAIN_NS, "xf"), style_attrs
         )
-        if horizontal is not None:
+        if horizontal is not None or wrap_text:
+            alignment_attributes = {}
+            if horizontal is not None:
+                alignment_attributes["horizontal"] = horizontal
+            if wrap_text:
+                alignment_attributes["wrapText"] = "1"
             ET.SubElement(
                 cell_style,
                 ExcelExporter._tag(_MAIN_NS, "alignment"),
-                {"horizontal": horizontal},
+                alignment_attributes,
             )
         cell_styles.set("count", str(len(cell_styles)))
         return style_id
@@ -645,6 +1106,32 @@ class ExcelExporter:
         return header_font_id
 
     @staticmethod
+    def _ensure_number_format_id(num_fmts: ET.Element, format_code: str) -> int:
+        """Find or add a custom number format and return its ID."""
+        num_format = next(
+            (
+                element
+                for element in num_fmts.findall(ExcelExporter._tag(_MAIN_NS, "numFmt"))
+                if element.get("formatCode") == format_code
+            ),
+            None,
+        )
+        if num_format is not None:
+            return int(num_format.get("numFmtId", "0"))
+
+        used_format_ids = [
+            int(element.get("numFmtId", "0"))
+            for element in num_fmts.findall(ExcelExporter._tag(_MAIN_NS, "numFmt"))
+        ]
+        format_id = max(163, *used_format_ids) + 1
+        ET.SubElement(
+            num_fmts,
+            ExcelExporter._tag(_MAIN_NS, "numFmt"),
+            {"numFmtId": str(format_id), "formatCode": format_code},
+        )
+        return format_id
+
+    @staticmethod
     def _add_excel_styles(
         styles_root: ET.Element,
     ) -> "_StyleIds":
@@ -653,27 +1140,12 @@ class ExcelExporter:
         if num_fmts is None:
             num_fmts = ET.Element(ExcelExporter._tag(_MAIN_NS, "numFmts"))
             styles_root.insert(0, num_fmts)
-        num_format = next(
-            (
-                element
-                for element in num_fmts.findall(ExcelExporter._tag(_MAIN_NS, "numFmt"))
-                if element.get("formatCode") == '#,##0.0 "m"'
-            ),
-            None,
+        length_format_id = ExcelExporter._ensure_number_format_id(
+            num_fmts, '#,##0.0 "m"'
         )
-        if num_format is None:
-            used_format_ids = [
-                int(element.get("numFmtId", "0"))
-                for element in num_fmts.findall(ExcelExporter._tag(_MAIN_NS, "numFmt"))
-            ]
-            format_id: int = max(163, *used_format_ids) + 1
-            ET.SubElement(
-                num_fmts,
-                ExcelExporter._tag(_MAIN_NS, "numFmt"),
-                {"numFmtId": str(format_id), "formatCode": '#,##0.0 "m"'},
-            )
-        else:
-            format_id = int(num_format.get("numFmtId", "0"))
+        heat_load_format_id = ExcelExporter._ensure_number_format_id(
+            num_fmts, '#,##0.0 "kW"'
+        )
         num_fmts.set("count", str(len(num_fmts)))
 
         fonts = styles_root.find(ExcelExporter._tag(_MAIN_NS, "fonts"))
@@ -693,6 +1165,7 @@ class ExcelExporter:
             bold=True,
             number_format=False,
             horizontal="left",
+            wrap_text=True,
         )
         header_right_style = foas(
             cell_xfs,
@@ -701,10 +1174,16 @@ class ExcelExporter:
             bold=True,
             number_format=False,
             horizontal="right",
+            wrap_text=True,
         )
-        length_style = foas(cell_xfs, 0, format_id, bold=False, number_format=True)
+        length_style = foas(
+            cell_xfs, 0, length_format_id, bold=False, number_format=True
+        )
         bold_length_style = foas(
-            cell_xfs, bold_font_id, format_id, bold=True, number_format=True
+            cell_xfs, bold_font_id, length_format_id, bold=True, number_format=True
+        )
+        heat_load_style = foas(
+            cell_xfs, 0, heat_load_format_id, bold=False, number_format=True
         )
         amount_style = foas(cell_xfs, 0, 3, bold=False, number_format=True)
         bold_amount_style = foas(
@@ -716,6 +1195,7 @@ class ExcelExporter:
             header_right=header_right_style,
             length=length_style,
             bold_length=bold_length_style,
+            heat_load=heat_load_style,
             amount=amount_style,
             bold_amount=bold_amount_style,
         )
@@ -933,6 +1413,126 @@ class ExcelExporter:
         return cls._xml_bytes(root, _MAIN_NS)
 
     @classmethod
+    def _handover_worksheet_xml(
+        cls,
+        handover_rows: tuple[_HandoverRow | None, ...],
+        style_ids: _StyleIds,
+    ) -> bytes:
+        """Create the handover worksheet."""
+        hr = 8  # Header row for the handover table
+        last_row: int = hr + len(handover_rows)
+        root = ET.Element(cls._tag(_MAIN_NS, "worksheet"))
+        ET.SubElement(
+            root,
+            cls._tag(_MAIN_NS, "dimension"),
+            {"ref": f"B{hr}:AJ{last_row}"},
+        )
+        views = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetViews"))
+        ET.SubElement(
+            views,
+            cls._tag(_MAIN_NS, "sheetView"),
+            {"workbookViewId": "0", "showGridLines": "0"},
+        )
+        ET.SubElement(
+            root,
+            cls._tag(_MAIN_NS, "sheetFormatPr"),
+            {"defaultRowHeight": "15"},
+        )
+        columns = ET.SubElement(root, cls._tag(_MAIN_NS, "cols"))
+        # Spalten B bis R (2 bis 18) auf 14 Zeichen Breite setzen
+        for column, width in ((f"{c}", "14") for c in range(2, 18)):
+            ET.SubElement(
+                columns,
+                cls._tag(_MAIN_NS, "col"),
+                {
+                    "min": column,
+                    "max": column,
+                    "width": width,
+                    "customWidth": "1",
+                },
+            )
+        ET.SubElement(
+            columns,
+            cls._tag(_MAIN_NS, "col"),
+            {"min": "36", "max": "36", "width": "14", "customWidth": "1"},
+        )
+
+        sheet_data = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetData"))
+        head = ET.SubElement(sheet_data, cls._tag(_MAIN_NS, "row"), {"r": f"{hr}"})
+        cls._add_text_cell(head, f"B{hr}", "Teilstrecke", style_ids.header_left)
+        cls._add_text_cell(head, f"C{hr}", "Abnehmer", style_ids.header_left)
+        cls._add_text_cell(head, f"D{hr}", "Trassenlänge", style_ids.header_right)
+        cls._add_text_cell(head, f"E{hr}", "Heizleistung", style_ids.header_right)
+        cls._add_text_cell(head, f"F{hr}", "Summe Heizleistung", style_ids.header_right)
+        cls._add_text_cell(head, f"G{hr}", "WW-Leistung", style_ids.header_right)
+        cls._add_text_cell(head, f"H{hr}", "Summe WW-Leistung", style_ids.header_right)
+        cls._add_text_cell(head, f"I{hr}", "Anzahl Abnehmer", style_ids.header_right)
+        cls._add_text_cell(head, f"J{hr}", "Summe Abnehmer", style_ids.header_right)
+        cls._add_text_cell(head, f"K{hr}", "Auswahl Abnehmer", style_ids.header_right)
+        cls._add_text_cell(head, f"L{hr}", "maßgebender Strang", style_ids.header_right)
+        cls._add_text_cell(head, f"M{hr}", "Bogen", style_ids.header_right)
+        cls._add_text_cell(head, f"N{hr}", "Zweig stark", style_ids.header_right)
+        cls._add_text_cell(head, f"O{hr}", "Zweig schwach", style_ids.header_right)
+        cls._add_text_cell(head, f"P{hr}", "T-Gabel", style_ids.header_right)
+        cls._add_text_cell(head, f"Q{hr}", "Armatur Anzahl", style_ids.header_right)
+        cls._add_text_cell(head, f"R{hr}", "Armatur Typ", style_ids.header_right)
+        cls._add_text_cell(head, f"AJ{hr}", "Alt. Rohrdim", style_ids.header_right)
+
+        consumer_rows: dict[str, set[int]] = defaultdict(set)
+        for row_number, item in enumerate(handover_rows, start=9):
+            if item is not None and item.consumer is not None:
+                for building in item.connected_buildings:
+                    consumer_rows[building].add(row_number)
+
+        for index, item in enumerate(handover_rows, start=9):
+            row = ET.SubElement(
+                sheet_data,
+                cls._tag(_MAIN_NS, "row"),
+                {"r": str(index)},
+            )
+            if item is not None:
+                cls._add_text_cell(row, f"B{index}", item.designation)
+                if item.consumer is not None:
+                    cls._add_text_cell(row, f"C{index}", item.consumer)
+                cls._add_number_cell(row, f"D{index}", item.length, style_ids.length)
+                if item.consumer is not None and item.heat_load is not None:
+                    cls._add_number_cell(
+                        row, f"E{index}", item.heat_load, style_ids.heat_load
+                    )
+                cls._add_load_total_cells(row, index, item, consumer_rows, style_ids)
+                if item.consumer is not None:
+                    cls._add_number_cell(row, f"I{index}", 1, style_ids.amount)
+                cls._add_formula_cell(
+                    row,
+                    f"J{index}",
+                    cls._sum_formula(item.connected_buildings, consumer_rows, "I"),
+                    style_ids.amount,
+                )
+                cls._add_formula_cell(
+                    row,
+                    f"K{index}",
+                    cls._selection_formula(item.connected_buildings, consumer_rows),
+                )
+                cls._add_pipe_resistance_cells(row, index, item, style_ids.amount)
+                cls._add_original_diameter_cell(
+                    row, f"AJ{index}", item.original_diameter
+                )
+
+        ET.SubElement(
+            root,
+            cls._tag(_MAIN_NS, "pageMargins"),
+            {
+                "left": "0.7",
+                "right": "0.7",
+                "top": "0.75",
+                "bottom": "0.75",
+                "header": "0.3",
+                "footer": "0.3",
+            },
+        )
+        return cls._xml_bytes(root, _MAIN_NS)
+
+    @classmethod
     def _add_summary_cells(
         cls,
         row: ET.Element,
@@ -985,6 +1585,72 @@ class ExcelExporter:
         inline_string = ET.SubElement(cell, ExcelExporter._tag(_MAIN_NS, "is"))
         text = ET.SubElement(inline_string, ExcelExporter._tag(_MAIN_NS, "t"))
         text.text = value
+
+    @staticmethod
+    def _add_formula_cell(
+        row: ET.Element,
+        reference: str,
+        formula: str | None,
+        style_id: int | None = None,
+    ) -> None:
+        if formula is None:
+            return
+        attributes = {"r": reference}
+        if style_id is not None:
+            attributes["s"] = str(style_id)
+        cell = ET.SubElement(row, ExcelExporter._tag(_MAIN_NS, "c"), attributes)
+        formula_element = ET.SubElement(cell, ExcelExporter._tag(_MAIN_NS, "f"))
+        formula_element.text = formula
+
+    @classmethod
+    def _add_load_total_cells(
+        cls,
+        row: ET.Element,
+        index: int,
+        item: _HandoverRow,
+        consumer_rows: dict[str, set[int]],
+        style_ids: _StyleIds,
+    ) -> None:
+        for column, source_column in (("F", "E"), ("H", "G")):
+            cls._add_formula_cell(
+                row,
+                f"{column}{index}",
+                cls._sum_formula(
+                    item.connected_buildings, consumer_rows, source_column
+                ),
+                style_ids.heat_load,
+            )
+
+    @staticmethod
+    def _add_nonzero_number_cell(
+        row: ET.Element,
+        reference: str,
+        value: int,
+        style_id: int,
+    ) -> None:
+        if value:
+            ExcelExporter._add_number_cell(row, reference, value, style_id)
+
+    @classmethod
+    def _add_pipe_resistance_cells(
+        cls, row: ET.Element, index: int, item: _HandoverRow, style_id: int
+    ) -> None:
+        cls._add_nonzero_number_cell(row, f"M{index}", item.bend_count, style_id)
+        for column, resistance in (
+            ("N", item.strong_branch_resistance),
+            ("O", item.weak_branch_resistance),
+            ("P", item.t_fork_resistance),
+        ):
+            cls._add_nonzero_number_cell(
+                row, f"{column}{index}", resistance, style_id
+            )
+
+    @staticmethod
+    def _add_original_diameter_cell(
+        row: ET.Element, reference: str, diameter: int | None
+    ) -> None:
+        if diameter is not None:
+            ExcelExporter._add_number_cell(row, reference, diameter)
 
     @staticmethod
     def _add_number_cell(

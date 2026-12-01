@@ -439,12 +439,18 @@ class NetworkNumberer:
         self.point_layer.commitChanges()
 
     def _populate_connected_pipe_designations(self) -> None:
-        """Store the designations of pipes intersecting each point."""
+        """Store the designations of pipes associated with each point."""
+        connected_fid_idx: int = self.point_layer.fields().lookupField(
+            NewPointLayerFields.connected_fid.field_name
+        )
         connected_idx: int = self.point_layer.fields().lookupField(
             NewPointLayerFields.connected.field_name
         )
         point_type_idx: int = self.point_layer.fields().lookupField(
             NewPointLayerFields.type.field_name
+        )
+        point_dim_idx: int = self.point_layer.fields().lookupField(
+            NewPointLayerFields.dim_1.field_name
         )
         point_designation_idx: int = self.point_layer.fields().lookupField(
             NewPointLayerFields.designation.field_name
@@ -452,14 +458,28 @@ class NetworkNumberer:
         designation_idx: int = self.pipe_layer.fields().lookupField(
             NewLineLayerFields.designation.field_name
         )
+        pipe_dim_idx: int = self.pipe_layer.fields().lookupField(
+            NewLineLayerFields.dim.field_name
+        )
+        org_id_idx: int = self.pipe_layer.fields().lookupField(
+            NewLineLayerFields.org_id.field_name
+        )
+        notes_idx: int = self.pipe_layer.fields().lookupField(
+            NewLineLayerFields.notes.field_name
+        )
         if (
-            connected_idx == -1
+            connected_fid_idx == -1
+            or connected_idx == -1
             or point_type_idx == -1
+            or point_dim_idx == -1
             or point_designation_idx == -1
             or designation_idx == -1
+            or pipe_dim_idx == -1
+            or org_id_idx == -1
+            or notes_idx == -1
         ):
             raise_runtime_error(
-                "Could not find connected-pipe designation fields in result layers."
+                "Could not find connected-pipe fields in result layers."
             )
 
         fitting_prefixes: dict[str, str] = {
@@ -475,14 +495,53 @@ class NetworkNumberer:
                 "for connected-pipe designations."
             )
 
+        bend_counts: dict[str, int] = {}
         for point_feature in self.point_layer.getFeatures():
             geometry: QgsGeometry = point_feature.geometry()
             if not geometry or geometry.isNull() or geometry.isEmpty():
                 continue
 
-            connected_pipes: list[QgsFeature] = self._get_pipes_at_point(
+            fitting_type = point_feature.attribute(point_type_idx)
+            pipes_at_point: list[QgsFeature] = self._get_pipes_at_point(
                 QgsPointXY(geometry.asPoint())
             )
+            if fitting_type == FittingType.BEND.translated:
+                connected_value = point_feature.attribute(connected_fid_idx)
+                connected_fids: set[str] = {
+                    connected_fid.strip()
+                    for connected_fid in str(connected_value or "").split(
+                        Names.separator
+                    )
+                    if connected_fid.strip()
+                }
+                matching_pipes: list[QgsFeature] = [
+                    pipe
+                    for pipe in pipes_at_point
+                    if connected_fids.intersection(
+                        self._get_pipe_original_ids(pipe, org_id_idx, notes_idx)
+                    )
+                ]
+                bend_dim = point_feature.attribute(point_dim_idx)
+                same_dim_pipes: list[QgsFeature] = [
+                    pipe
+                    for pipe in matching_pipes
+                    if bend_dim is not None and pipe.attribute(pipe_dim_idx) == bend_dim
+                ]
+                if same_dim_pipes:
+                    matching_pipes = same_dim_pipes
+                connected_pipes: list[QgsFeature] = (
+                    [
+                        min(
+                            matching_pipes,
+                            key=lambda pipe: str(pipe.attribute(designation_idx) or ""),
+                        )
+                    ]
+                    if matching_pipes
+                    else []
+                )
+            else:
+                connected_pipes = pipes_at_point
+
             designations: list[str] = sorted(
                 {
                     str(designation)
@@ -494,7 +553,7 @@ class NetworkNumberer:
                 point_feature.id(), connected_idx, Names.separator.join(designations)
             )
 
-            prefix = fitting_prefixes.get(point_feature.attribute(point_type_idx))
+            prefix = fitting_prefixes.get(fitting_type)
             if prefix:
                 numbered_designations: list[tuple[int, int, str]] = []
                 for designation in designations:
@@ -506,16 +565,41 @@ class NetworkNumberer:
 
                 if numbered_designations:
                     lowest_designation = min(numbered_designations)[2]
+                    fitting_designation = f"{prefix}{lowest_designation}"
+                    if fitting_type == FittingType.BEND.translated:
+                        bend_number = bend_counts.get(lowest_designation, 0) + 1
+                        bend_counts[lowest_designation] = bend_number
+                        fitting_designation += f"-{bend_number:02d}"
                     self.point_layer.changeAttributeValue(
                         point_feature.id(),
                         point_designation_idx,
-                        f"{prefix}{lowest_designation}",
+                        fitting_designation,
                     )
 
         if not self.point_layer.commitChanges():
             raise_runtime_error(
                 "Failed to commit connected-pipe designations to the point layer."
             )
+
+    @staticmethod
+    def _get_pipe_original_ids(
+        pipe: QgsFeature, org_id_idx: int, notes_idx: int
+    ) -> set[str]:
+        """Return source IDs represented by a result pipe, including merged IDs."""
+        original_ids: set[str] = set()
+        org_id = pipe.attribute(org_id_idx)
+        if org_id is not None:
+            original_ids.add(str(org_id))
+
+        notes = str(pipe.attribute(notes_idx) or "")
+        marker = "Merger of Original IDs: ["
+        merged_ids = notes.partition(marker)[2].partition("]")[0]
+        original_ids.update(
+            original_id.strip()
+            for original_id in merged_ids.split(",")
+            if original_id.strip()
+        )
+        return original_ids
 
     def _get_conn_pipe_length(self, house_connection_fid: int) -> float:
         """Get the length of the connecting pipe for a given HC.
