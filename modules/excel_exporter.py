@@ -348,10 +348,11 @@ class ExcelExporter:
         )
 
     @staticmethod
-    def _selection_formula(
+    def _selection_references(
         connected_buildings: tuple[str, ...],
         consumer_rows: dict[str, set[int]],
-    ) -> str | None:
+        column: str,
+    ) -> tuple[str, ...]:
         missing_buildings: set[str] = set(connected_buildings).difference(consumer_rows)
         if missing_buildings:
             raise_runtime_error(
@@ -367,7 +368,7 @@ class ExcelExporter:
             }
         )
         if not row_numbers:
-            return None
+            return ()
 
         occupied_rows = {
             row_number
@@ -391,12 +392,35 @@ class ExcelExporter:
         ranges.append((range_start, range_end))
 
         references = [
-            f"C{start}" if start == end else f"C{start}:C{end}" for start, end in ranges
+            f"{column}{start}" if start == end else f"{column}{start}:{column}{end}"
+            for start, end in ranges
         ]
+        return tuple(references)
 
+    @classmethod
+    def _selection_formula(
+        cls,
+        connected_buildings: tuple[str, ...],
+        consumer_rows: dict[str, set[int]],
+    ) -> str | None:
+        references = cls._selection_references(connected_buildings, consumer_rows, "C")
+        if not references:
+            return None
         if len(references) == 1:
             return f"AbnehmerBereich({references[0]})"
         return f"AbnehmerBereich(({', '.join(references)}))"
+
+    @classmethod
+    def _sum_formula(
+        cls,
+        connected_buildings: tuple[str, ...],
+        consumer_rows: dict[str, set[int]],
+        column: str,
+    ) -> str | None:
+        references = cls._selection_references(
+            connected_buildings, consumer_rows, column
+        )
+        return f"SUM({', '.join(references)})" if references else None
 
     @staticmethod
     def _field_index(layer: QgsVectorLayer, field_name: str) -> int:
@@ -1288,18 +1312,36 @@ class ExcelExporter:
                 if item.consumer is not None:
                     cls._add_text_cell(row, f"C{index}", item.consumer)
                 cls._add_number_cell(row, f"D{index}", item.length, style_ids.length)
+                if item.consumer is not None and item.heat_load is not None:
+                    cls._add_number_cell(
+                        row, f"E{index}", item.heat_load, style_ids.heat_load
+                    )
+                cls._add_formula_cell(
+                    row,
+                    f"F{index}",
+                    cls._sum_formula(item.connected_buildings, consumer_rows, "E"),
+                    style_ids.heat_load,
+                )
+                cls._add_formula_cell(
+                    row,
+                    f"H{index}",
+                    cls._sum_formula(item.connected_buildings, consumer_rows, "G"),
+                    style_ids.heat_load,
+                )
                 if item.consumer is not None:
-                    if item.heat_load is not None:
-                        cls._add_number_cell(
-                            row, f"E{index}", item.heat_load, style_ids.heat_load
-                        )
                     cls._add_number_cell(row, f"I{index}", 1, style_ids.amount)
+                cls._add_formula_cell(
+                    row,
+                    f"J{index}",
+                    cls._sum_formula(item.connected_buildings, consumer_rows, "I"),
+                    style_ids.amount,
+                )
                 cls._add_formula_cell(
                     row,
                     f"K{index}",
                     cls._selection_formula(item.connected_buildings, consumer_rows),
                 )
-                cls._add_number_cell(
+                cls._add_bend_count_cell(
                     row, f"M{index}", item.bend_count, style_ids.amount
                 )
 
@@ -1386,6 +1428,16 @@ class ExcelExporter:
         cell = ET.SubElement(row, ExcelExporter._tag(_MAIN_NS, "c"), attributes)
         formula_element = ET.SubElement(cell, ExcelExporter._tag(_MAIN_NS, "f"))
         formula_element.text = formula
+
+    @staticmethod
+    def _add_bend_count_cell(
+        row: ET.Element,
+        reference: str,
+        bend_count: int,
+        style_id: int,
+    ) -> None:
+        if bend_count:
+            ExcelExporter._add_number_cell(row, reference, bend_count, style_id)
 
     @staticmethod
     def _add_number_cell(
