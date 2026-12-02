@@ -154,6 +154,11 @@ class Icons:
         return self._qicon("fitting_houseconnection.svg")
 
     @property
+    def fitting_heat(self) -> QIcon:
+        """Return the heat icon."""
+        return self._qicon("fitting_heat.svg")
+
+    @property
     def fitting_questionable(self) -> QIcon:
         """Return the questionable icon."""
         return self._qicon("fitting_questionable.svg")
@@ -180,6 +185,7 @@ class FittingType(Enum):
     """
 
     HOUSE_CONN = QT_TRANSLATE_NOOP("cont_FittingType", "House-Connection")
+    HEAT = QT_TRANSLATE_NOOP("cont_FittingType", "Heating Plant")
     BEND = QT_TRANSLATE_NOOP("cont_FittingType", "Bend")
     T_PIECE = QT_TRANSLATE_NOOP("cont_FittingType", "T-Piece")
     CONNECTOR = QT_TRANSLATE_NOOP("cont_FittingType", "Connector")
@@ -247,6 +253,7 @@ class Colours:
 
     bend: str = "#e2b60a"
     house: str = "#55ddff"
+    heat: str = "#da240c"
     t_piece: str = "#668000"
     reducer: str = "#9900ff"
     connector: str = "#444444"
@@ -275,9 +282,8 @@ class Names:
     )
 
     sel_layer_field_load: tuple[str, ...] = (
-        "loadRel",
+        "p_max_load_kW",
         "p_load",
-        "p_load_rel",
     )
 
     @ClassProperty
