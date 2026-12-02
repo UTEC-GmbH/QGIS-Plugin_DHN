@@ -1,13 +1,18 @@
 [general]
 name=UTEC DHN (dev)
 
-version=1.1
+version=1.2
 changelog=
 
+    Version 1.2:
+    - ✨ Neue Funktion: Standort der Heizzentrale wird vom Plugin geraten (Hausanschluss mit größter Leistung)
+    - 👍 Verbesserung: Aussehen des Linienlayers überarbeitet
+    - 🐞 bugfix: Leistungsfeld von nPro-Layer geändert (p_max_load_kW)
+
     Version 1.1:
-    - ✨ Excel-Export enthält ein neues Blatt für die Übergabe zur UTEC Rohrnetzberechnungstabelle
-    - 👍 Bögen - Nummerierung und Verbindung verbessert
-    - 🐞 bugfix bei den verbundenen Leitungen von Bögen
+    - ✨ Neue Funktion: Excel-Export enthält ein neues Blatt für die Übergabe zur UTEC Rohrnetzberechnungstabelle
+    - 👍 Verbesserung: Bögen - Nummerierung und Verbindung verbessert
+    - 🐞 bugfix: bei den verbundenen Leitungen von Bögen
 
     Version 1.0:
     - ✨ erste funktionsfähige Version

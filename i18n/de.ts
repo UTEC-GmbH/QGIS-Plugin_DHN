@@ -78,32 +78,32 @@
 <context>
     <name>XlsxExport</name>
     <message>
-        <location filename="../modules/excel_exporter.py" line="850"/>
+        <location filename="../modules/excel_exporter.py" line="1330"/>
         <source>Fittings</source>
         <translation>Formteile</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="850"/>
+        <location filename="../modules/excel_exporter.py" line="1330"/>
         <source>Pipe Runs</source>
         <translation>Leitungstrassen</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="323"/>
+        <location filename="../modules/excel_exporter.py" line="761"/>
         <source>Summary</source>
         <translation>Zusammenfassung</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="850"/>
+        <location filename="../modules/excel_exporter.py" line="1330"/>
         <source>Pipe run length</source>
         <translation>Trassenlänge</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="850"/>
+        <location filename="../modules/excel_exporter.py" line="1330"/>
         <source>Amount</source>
         <translation>Anzahl</translation>
     </message>
     <message>
-        <location filename="../modules/excel_exporter.py" line="865"/>
+        <location filename="../modules/excel_exporter.py" line="1345"/>
         <source>Total</source>
         <translation>Gesamtergebnis</translation>
     </message>
@@ -111,80 +111,85 @@
 <context>
     <name>cont_FittingType</name>
     <message>
-        <location filename="../modules/constants.py" line="182"/>
+        <location filename="../modules/constants.py" line="187"/>
         <source>House-Connection</source>
         <translation>Hausanschluss</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="183"/>
+        <location filename="../modules/constants.py" line="189"/>
         <source>Bend</source>
         <translation>Bogen</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="184"/>
+        <location filename="../modules/constants.py" line="190"/>
         <source>T-Piece</source>
         <translation>T-Stück</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="185"/>
+        <location filename="../modules/constants.py" line="191"/>
         <source>Connector</source>
         <translation>Muffe</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="186"/>
+        <location filename="../modules/constants.py" line="192"/>
         <source>Reducer</source>
         <translation>Reduzierung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="187"/>
+        <location filename="../modules/constants.py" line="193"/>
         <source>Questionable</source>
         <translation>Fragwürdiger Punkt</translation>
+    </message>
+    <message>
+        <location filename="../modules/constants.py" line="188"/>
+        <source>Heating Plant</source>
+        <translation>Heizzentrale</translation>
     </message>
 </context>
 <context>
     <name>cont_LineLayerFields</name>
     <message>
-        <location filename="../modules/constants.py" line="399"/>
+        <location filename="../modules/constants.py" line="405"/>
         <source>Original ID</source>
         <translation>Original ID</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="403"/>
+        <location filename="../modules/constants.py" line="409"/>
         <source>Original Diameter</source>
         <translation>Original Dimension</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="407"/>
+        <location filename="../modules/constants.py" line="413"/>
         <source>Original Load</source>
         <translation>Original Leistung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="411"/>
+        <location filename="../modules/constants.py" line="417"/>
         <source>Route length</source>
         <translation>Trassenlänge</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="415"/>
+        <location filename="../modules/constants.py" line="421"/>
         <source>Type</source>
         <translation>Typ</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="419"/>
+        <location filename="../modules/constants.py" line="425"/>
         <source>Branch</source>
         <translation>Strang</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="423"/>
+        <location filename="../modules/constants.py" line="429"/>
         <source>Designation</source>
         <translation>Bezeichnung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="427"/>
+        <location filename="../modules/constants.py" line="433"/>
         <source>Connected Buildings</source>
         <translation>Abnehmer an Teilstrecke</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="431"/>
+        <location filename="../modules/constants.py" line="437"/>
         <source>Notes</source>
         <translation>Anmerkungen</translation>
     </message>
@@ -192,17 +197,17 @@
 <context>
     <name>cont_Names</name>
     <message>
-        <location filename="../modules/constants.py" line="286"/>
+        <location filename="../modules/constants.py" line="292"/>
         <source>UTEC Network Analysis</source>
         <translation>UTEC Netzanalyse</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="291"/>
+        <location filename="../modules/constants.py" line="297"/>
         <source> - Material</source>
         <translation> - Massenermittlung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="296"/>
+        <location filename="../modules/constants.py" line="302"/>
         <source> - Net</source>
         <translation> - Netz</translation>
     </message>
@@ -210,17 +215,17 @@
 <context>
     <name>cont_PipeType</name>
     <message>
-        <location filename="../modules/constants.py" line="202"/>
+        <location filename="../modules/constants.py" line="208"/>
         <source>Main Pipe</source>
         <translation>Hauptleitung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="203"/>
+        <location filename="../modules/constants.py" line="209"/>
         <source>Connecting Pipe</source>
         <translation>Anschlussleitung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="204"/>
+        <location filename="../modules/constants.py" line="210"/>
         <source>Main Pipe (Fork)</source>
         <translation>Gabelung</translation>
     </message>
@@ -228,52 +233,52 @@
 <context>
     <name>cont_PointLayerFields</name>
     <message>
-        <location filename="../modules/constants.py" line="331"/>
+        <location filename="../modules/constants.py" line="337"/>
         <source>Type</source>
         <translation>Typ</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="335"/>
+        <location filename="../modules/constants.py" line="341"/>
         <source>Designation</source>
         <translation>Bezeichnung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="339"/>
+        <location filename="../modules/constants.py" line="345"/>
         <source>Diameter 1</source>
         <translation>Dimension 1</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="343"/>
+        <location filename="../modules/constants.py" line="349"/>
         <source>Diameter 2</source>
         <translation>Dimension 2</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="347"/>
+        <location filename="../modules/constants.py" line="353"/>
         <source>Bend-Angle</source>
         <translation>Bogen-Winkel</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="359"/>
+        <location filename="../modules/constants.py" line="365"/>
         <source>Connected Pipes (fid)</source>
         <translation>Verbundene Leitungen (fid)</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="363"/>
+        <location filename="../modules/constants.py" line="369"/>
         <source>Connected Pipes</source>
         <translation>Verbundene Leitungen</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="367"/>
+        <location filename="../modules/constants.py" line="373"/>
         <source>Notes</source>
         <translation>Anmerkungen</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="351"/>
+        <location filename="../modules/constants.py" line="357"/>
         <source>Load - Heating</source>
         <translation>Heizleistung</translation>
     </message>
     <message>
-        <location filename="../modules/constants.py" line="355"/>
+        <location filename="../modules/constants.py" line="361"/>
         <source>Load - Water</source>
         <translation>WW-Leistung</translation>
     </message>
@@ -316,17 +321,17 @@
         <translation>Konnte die Endpunkte der Hauptleitung nicht finden.</translation>
     </message>
     <message>
-        <location filename="../modules/t_intersection_analyzer.py" line="161"/>
+        <location filename="../modules/t_intersection_analyzer.py" line="168"/>
         <source>Bend in main pipe (behind T-piece)</source>
         <translation>Bogen in Hauptleitung (nach T-Stück)</translation>
     </message>
     <message>
-        <location filename="../modules/t_intersection_analyzer.py" line="179"/>
+        <location filename="../modules/t_intersection_analyzer.py" line="186"/>
         <source>Main pipe: {0}</source>
         <translation>Hauptleitung: {0}</translation>
     </message>
     <message>
-        <location filename="../modules/t_intersection_analyzer.py" line="402"/>
+        <location filename="../modules/t_intersection_analyzer.py" line="409"/>
         <source>Bend in connecting pipe (doesn&apos;t join the T-intersection at 90° angle.)</source>
         <translation>Bogen in Anschlussleitung (Anschluss nicht im 90° Winkel)</translation>
     </message>

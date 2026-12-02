@@ -35,7 +35,7 @@ from .graph_definitions import (
     PipeInfo,
     TraversalContext,
 )
-from .logs_and_errors import log_debug, raise_runtime_error
+from .logs_and_errors import log_debug, lvl, raise_runtime_error
 from .vector_analysis_tools import VectorAnalysisTools
 
 if TYPE_CHECKING:
@@ -91,6 +91,65 @@ class NetworkNumberer:
         # 5. Apply the calculated branch and designation numbering to the layers.
         self._apply_numbering(branches, node_hcs, main_graph.adjacency)
         self._populate_connected_pipe_designations()
+        self._assign_heating_plant()
+
+    def _assign_heating_plant(self) -> None:
+        """Assign the house connection with the largest heat load
+        as the heating plant.
+        """
+        fields = self.point_layer.fields()
+        idx_type = fields.lookupField(NewPointLayerFields.type.field_name)
+        idx_desig = fields.lookupField(NewPointLayerFields.designation.field_name)
+        idx_notes = fields.lookupField(NewPointLayerFields.notes.field_name)
+        idx_load_heat = fields.lookupField(NewPointLayerFields.load_heat.field_name)
+
+        if -1 in (idx_type, idx_desig, idx_notes, idx_load_heat):
+            log_debug(
+                "Could not assign heating plant: required fields missing.",
+                level=lvl.Warning,
+            )
+            return
+
+        house_conn_type = FittingType.HOUSE_CONN.translated
+        best_fid: int | None = None
+        max_load: float = -1.0
+
+        for feat in self.point_layer.getFeatures():
+            if feat.attribute(idx_type) != house_conn_type:
+                continue
+            load_val = feat.attribute(idx_load_heat)
+            if load_val is None:
+                continue
+            try:
+                numeric_load = float(load_val)
+            except (TypeError, ValueError):
+                continue
+            if numeric_load > max_load:
+                max_load = numeric_load
+                best_fid = feat.id()
+
+        if best_fid is None:
+            log_debug(
+                "No house connection with a valid heat load found for heating plant.",
+                level=lvl.Warning,
+            )
+            return
+
+        provider = self.point_layer.dataProvider()
+        if provider is None:
+            return
+
+        provider.changeAttributeValues(
+            {
+                best_fid: {
+                    idx_type: FittingType.HEAT.translated,
+                    idx_desig: "HZ",
+                }
+            }
+        )
+        log_debug(
+            f"Assigned feature {best_fid} (load_heat={max_load}) as heating plant (HZ)."
+        )
 
     def _build_main_pipe_graph(self) -> MainPipeGraph:
         """Build a graph representation of the main pipe network.
