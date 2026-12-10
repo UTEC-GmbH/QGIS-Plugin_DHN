@@ -8,6 +8,7 @@ from modules.constants import (
     NewPointLayerFields,
     PipeType,
 )
+from modules.graph_definitions import NetworkEdge, Node
 from modules.network_numbering import NetworkNumberer
 
 
@@ -129,4 +130,46 @@ def test_heating_plant_falls_back_when_load_field_is_missing() -> None:
             0: FittingType.HEAT.translated,
             1: "HZ",
         }
+    }
+
+
+def test_existing_heating_plant_takes_priority() -> None:
+    numberer, provider = _create_numberer([500, 300], {})
+    existing = numberer.point_layer.getFeatures.return_value[1]
+    existing.attribute.side_effect = {
+        0: FittingType.HEAT.translated,
+        1: "HZ",
+        3: 300,
+    }.get
+
+    feature_id = numberer._determine_heating_plant_feature_id()
+
+    assert feature_id == 2
+    numberer._assign_heating_plant(feature_id)
+    assert provider.changeAttributeValues.call_args.args[0] == {
+        2: {
+            0: FittingType.HEAT.translated,
+            1: "HZ",
+        }
+    }
+
+
+def test_network_orientation_uses_explicit_root() -> None:
+    numberer = object.__new__(NetworkNumberer)
+    root = Node(0, 0)
+    branch = Node(1, 0)
+    endpoint = Node(2, 0)
+    adjacency = {
+        root: [NetworkEdge(1, branch)],
+        branch: [NetworkEdge(1, root), NetworkEdge(2, endpoint)],
+        endpoint: [NetworkEdge(2, branch)],
+    }
+
+    orientation = numberer._orient_network_by_depth(adjacency, root)
+
+    assert orientation.root == root
+    assert orientation.node_depth == {
+        root: 0,
+        branch: 1,
+        endpoint: 2,
     }

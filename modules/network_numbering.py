@@ -71,8 +71,25 @@ class NetworkNumberer:
             return
 
         # 2. Orient the network by depth, starting from a root node.
+        heating_plant_fid: int | None = (
+            self._determine_heating_plant_feature_id()
+        )
+        heating_plant_root: Node | None = None
+        if heating_plant_fid is not None:
+            heating_plant_feat: QgsFeature = self.point_layer.getFeature(
+                heating_plant_fid
+            )
+            if heating_plant_feat.isValid():
+                geometry = heating_plant_feat.geometry()
+                if geometry and not geometry.isNull() and not geometry.isEmpty():
+                    heating_plant_root = self._find_main_node_for_hc(
+                        QgsPointXY(geometry.asPoint()),
+                        main_graph.adjacency,
+                    )
+
         orientation: NetworkOrientation = self._orient_network_by_depth(
-            main_graph.adjacency
+            main_graph.adjacency,
+            heating_plant_root,
         )
 
         # 3. Trace the main branches of the network.
@@ -91,10 +108,10 @@ class NetworkNumberer:
         # 5. Apply the calculated branch and designation numbering to the layers.
         self._apply_numbering(branches, node_hcs, main_graph.adjacency)
         self._populate_connected_pipe_designations()
-        self._assign_heating_plant()
+        self._assign_heating_plant(heating_plant_fid)
 
-    def _assign_heating_plant(self) -> None:
-        """Assign heating plant by heat load, falling back to pipe dimension."""
+    def _determine_heating_plant_feature_id(self) -> int | None:
+        """Determine the heating plant feature before network numbering starts."""
         fields = self.point_layer.fields()
         idx_type = fields.lookupField(NewPointLayerFields.type.field_name)
         idx_desig = fields.lookupField(NewPointLayerFields.designation.field_name)
@@ -106,7 +123,14 @@ class NetworkNumberer:
                 "Could not assign heating plant: required fields missing.",
                 level=lvl.Warning,
             )
-            return
+            return None
+
+        all_features = list(self.point_layer.getFeatures())
+
+        heat_type = FittingType.HEAT.translated
+        for feat in all_features:
+            if feat.attribute(idx_type) == heat_type:
+                return feat.id()
 
         house_conn_type = FittingType.HOUSE_CONN.translated
         best_fid: int | None = None
@@ -115,7 +139,7 @@ class NetworkNumberer:
 
         house_connections = [
             feat
-            for feat in self.point_layer.getFeatures()
+            for feat in all_features
             if feat.attribute(idx_type) == house_conn_type
         ]
         if idx_load_heat != -1:
@@ -137,10 +161,11 @@ class NetworkNumberer:
             idx_pipe_dim = pipe_fields.lookupField(NewLineLayerFields.dim.field_name)
             if -1 in (idx_pipe_type, idx_pipe_dim):
                 log_debug(
-                    "Could not assign heating plant: pipe type or dimension field missing.",
+                    "Could not assign heating plant: "
+                    "pipe type or dimension field missing.",
                     level=lvl.Warning,
                 )
-                return
+                return None
 
             conn_pipe_type = PipeType.CONN.translated
             for feat in house_connections:
@@ -168,7 +193,28 @@ class NetworkNumberer:
                     "dimension found for heating plant.",
                     level=lvl.Warning,
                 )
-                return
+                return None
+
+        return best_fid
+
+    def _assign_heating_plant(self, feature_id: int | None = None) -> None:
+        """Assign the heating plant to the selected feature."""
+        fields = self.point_layer.fields()
+        idx_type = fields.lookupField(NewPointLayerFields.type.field_name)
+        idx_desig = fields.lookupField(NewPointLayerFields.designation.field_name)
+        idx_notes = fields.lookupField(NewPointLayerFields.notes.field_name)
+
+        if -1 in (idx_type, idx_desig, idx_notes):
+            log_debug(
+                "Could not assign heating plant: required fields missing.",
+                level=lvl.Warning,
+            )
+            return
+
+        if feature_id is None:
+            feature_id = self._determine_heating_plant_feature_id()
+        if feature_id is None:
+            return
 
         provider = self.point_layer.dataProvider()
         if provider is None:
@@ -176,22 +222,13 @@ class NetworkNumberer:
 
         provider.changeAttributeValues(
             {
-                best_fid: {
+                feature_id: {
                     idx_type: FittingType.HEAT.translated,
                     idx_desig: "HZ",
                 }
             }
         )
-        if max_dim is None:
-            log_debug(
-                f"Assigned feature {best_fid} (load_heat={max_load}) "
-                "as heating plant (HZ)."
-            )
-        else:
-            log_debug(
-                f"Assigned feature {best_fid} (pipe dimension={max_dim}) "
-                "as heating plant (HZ)."
-            )
+        log_debug(f"Assigned feature {feature_id} as heating plant (HZ).")
 
     def _build_main_pipe_graph(self) -> MainPipeGraph:
         """Build a graph representation of the main pipe network.
@@ -235,17 +272,21 @@ class NetworkNumberer:
         return MainPipeGraph(adjacency=adjacency_map, pipe_info=pipe_info)
 
     def _orient_network_by_depth(
-        self, adjacency_map: dict[Node, list[NetworkEdge]]
+        self,
+        adjacency_map: dict[Node, list[NetworkEdge]],
+        root: Node | None = None,
     ) -> NetworkOrientation:
         """Orient the network by calculating node depth via BFS from a root.
 
         Args:
             adjacency_map: The adjacency list of the graph.
+            root: Optional main-network node to use as the network origin.
 
         Returns:
             A NetworkOrientation object containing the root node and depth map.
         """
-        root: Node = max(adjacency_map, key=lambda n: len(adjacency_map[n]))
+        if root is None or root not in adjacency_map:
+            root = max(adjacency_map, key=lambda n: len(adjacency_map[n]))
         node_depth: dict[Node, int] = {root: 0}
         queue: deque[Node] = deque([root])
 
