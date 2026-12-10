@@ -94,16 +94,14 @@ class NetworkNumberer:
         self._assign_heating_plant()
 
     def _assign_heating_plant(self) -> None:
-        """Assign the house connection with the largest heat load
-        as the heating plant.
-        """
+        """Assign heating plant by heat load, falling back to pipe dimension."""
         fields = self.point_layer.fields()
         idx_type = fields.lookupField(NewPointLayerFields.type.field_name)
         idx_desig = fields.lookupField(NewPointLayerFields.designation.field_name)
         idx_notes = fields.lookupField(NewPointLayerFields.notes.field_name)
         idx_load_heat = fields.lookupField(NewPointLayerFields.load_heat.field_name)
 
-        if -1 in (idx_type, idx_desig, idx_notes, idx_load_heat):
+        if -1 in (idx_type, idx_desig, idx_notes):
             log_debug(
                 "Could not assign heating plant: required fields missing.",
                 level=lvl.Warning,
@@ -113,27 +111,64 @@ class NetworkNumberer:
         house_conn_type = FittingType.HOUSE_CONN.translated
         best_fid: int | None = None
         max_load: float = -1.0
+        max_dim: int | None = None
 
-        for feat in self.point_layer.getFeatures():
-            if feat.attribute(idx_type) != house_conn_type:
-                continue
-            load_val = feat.attribute(idx_load_heat)
-            if load_val is None:
-                continue
-            try:
-                numeric_load = float(load_val)
-            except (TypeError, ValueError):
-                continue
-            if numeric_load > max_load:
-                max_load = numeric_load
-                best_fid = feat.id()
+        house_connections = [
+            feat
+            for feat in self.point_layer.getFeatures()
+            if feat.attribute(idx_type) == house_conn_type
+        ]
+        if idx_load_heat != -1:
+            for feat in house_connections:
+                load_val = feat.attribute(idx_load_heat)
+                if load_val is None:
+                    continue
+                try:
+                    numeric_load = float(load_val)
+                except (TypeError, ValueError):
+                    continue
+                if numeric_load > max_load:
+                    max_load = numeric_load
+                    best_fid = feat.id()
 
         if best_fid is None:
-            log_debug(
-                "No house connection with a valid heat load found for heating plant.",
-                level=lvl.Warning,
-            )
-            return
+            pipe_fields = self.pipe_layer.fields()
+            idx_pipe_type = pipe_fields.lookupField(NewLineLayerFields.type.field_name)
+            idx_pipe_dim = pipe_fields.lookupField(NewLineLayerFields.dim.field_name)
+            if -1 in (idx_pipe_type, idx_pipe_dim):
+                log_debug(
+                    "Could not assign heating plant: pipe type or dimension field missing.",
+                    level=lvl.Warning,
+                )
+                return
+
+            conn_pipe_type = PipeType.CONN.translated
+            for feat in house_connections:
+                geometry = feat.geometry()
+                if not geometry or geometry.isNull() or geometry.isEmpty():
+                    continue
+                hc_point = QgsPointXY(geometry.asPoint())
+                for pipe in self._get_pipes_at_point(hc_point):
+                    if pipe.attribute(idx_pipe_type) != conn_pipe_type:
+                        continue
+                    dim_val = pipe.attribute(idx_pipe_dim)
+                    if dim_val is None:
+                        continue
+                    try:
+                        numeric_dim = int(dim_val)
+                    except (TypeError, ValueError):
+                        continue
+                    if max_dim is None or numeric_dim > max_dim:
+                        max_dim = numeric_dim
+                        best_fid = feat.id()
+
+            if best_fid is None:
+                log_debug(
+                    "No house connection with a valid heat load or connecting pipe "
+                    "dimension found for heating plant.",
+                    level=lvl.Warning,
+                )
+                return
 
         provider = self.point_layer.dataProvider()
         if provider is None:
@@ -147,9 +182,16 @@ class NetworkNumberer:
                 }
             }
         )
-        log_debug(
-            f"Assigned feature {best_fid} (load_heat={max_load}) as heating plant (HZ)."
-        )
+        if max_dim is None:
+            log_debug(
+                f"Assigned feature {best_fid} (load_heat={max_load}) "
+                "as heating plant (HZ)."
+            )
+        else:
+            log_debug(
+                f"Assigned feature {best_fid} (pipe dimension={max_dim}) "
+                "as heating plant (HZ)."
+            )
 
     def _build_main_pipe_graph(self) -> MainPipeGraph:
         """Build a graph representation of the main pipe network.
