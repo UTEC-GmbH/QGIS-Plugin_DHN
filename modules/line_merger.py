@@ -284,6 +284,12 @@ class LineMerger:
                     end_node = Node(
                         x=round(segment[-1].x(), 4), y=round(segment[-1].y(), 4)
                     )
+                    if not any(
+                        Node(round(point.x(), 4), round(point.y(), 4)) != start_node
+                        for point in segment[1:]
+                    ):
+                        continue
+
                     edge_id = EdgeID(feature.id(), idx, segment_index)
                     edges[edge_id] = GraphEdge(edge_id, segment, start_node, end_node)
 
@@ -312,13 +318,15 @@ class LineMerger:
         """
         part_geom: QgsGeometry = QgsGeometry.fromPolylineXY(part_points)
         candidate_ids: list[int] = sp_index.intersects(part_geom.boundingBox())
-        points_on_part: list[QgsPointXY] = [
-            split_point
-            for candidate_id in candidate_ids
-            if (split_point := split_point_geoms[candidate_id])
-            and part_geom.distance(QgsGeometry.fromPointXY(split_point))
-            < Numbers.tiny_number
-        ]
+        points_on_part: dict[Node, QgsPointXY] = {}
+        for candidate_id in candidate_ids:
+            split_point: QgsPointXY = split_point_geoms[candidate_id]
+            if (
+                part_geom.distance(QgsGeometry.fromPointXY(split_point))
+                < Numbers.tiny_number
+            ):
+                node = Node(round(split_point.x(), 4), round(split_point.y(), 4))
+                points_on_part.setdefault(node, split_point)
 
         if not points_on_part:
             return part_points
@@ -330,13 +338,16 @@ class LineMerger:
 
             seg_geom: QgsGeometry = QgsGeometry.fromPolylineXY([point_start, point_end])
 
+            start_node = Node(round(point_start.x(), 4), round(point_start.y(), 4))
+            end_node = Node(round(point_end.x(), 4), round(point_end.y(), 4))
             if segment_points := [
                 split_point
-                for split_point in points_on_part
+                for node, split_point in points_on_part.items()
                 if seg_geom.distance(QgsGeometry.fromPointXY(split_point))
                 < Numbers.tiny_number
                 and not split_point.compare(point_start, Numbers.tiny_number)
                 and not split_point.compare(point_end, Numbers.tiny_number)
+                and node not in (start_node, end_node)
             ]:
                 segment_points.sort(key=point_start.sqrDist)
                 new_part_points.extend(segment_points)

@@ -7,6 +7,7 @@ changelog=
     - 👍 Verbesserung: Bögen an T-Stücken am betroffenen Rohr
     - 👍 Verbesserung: Excel - Übergabe zur Rohrnetzberechnungstabelle verbessert
     - 👍 Verbesserung: Wenn die Heizzentrale nicht über die Leistung gefunden werden kann, wird die Rohrdimension verwendet
+    - 🐞 bugfix: an T-Stücken werden keine Leitungen mit Länge 0 mehr erzeugt
 
     Version 1.2:
     - ✨ Neue Funktion: Standort der Heizzentrale wird vom Plugin geraten (Hausanschluss mit größter Leistung)
