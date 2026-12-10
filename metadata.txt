@@ -1,8 +1,12 @@
 [general]
 name=UTEC DHN (dev)
 
-version=1.2
+version=1.3
 changelog=
+    Version 1.3:
+    - 👍 Verbesserung: Bögen an T-Stücken am betroffenen Rohr
+    - 👍 Verbesserung: Excel - Übergabe zur Rohrnetzberechnungstabelle verbessert
+    - 👍 Verbesserung: Wenn die Heizzentrale nicht über die Leistung gefunden werden kann, wird die Rohrdimension verwendet
 
     Version 1.2:
     - ✨ Neue Funktion: Standort der Heizzentrale wird vom Plugin geraten (Hausanschluss mit größter Leistung)

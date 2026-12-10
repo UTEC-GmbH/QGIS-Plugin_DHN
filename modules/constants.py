@@ -265,6 +265,7 @@ class Names:
 
     dim_prefix: str = "DN"
     separator: str = " / "
+    heating_plant_pipe_designation: str = "a01-000"
 
     excel_dir: str = "UTEC_Netzanalyse"
     excel_file_output: str = "UTEC_Auswertung"

@@ -14,7 +14,7 @@ from qgis.PyQt.QtCore import QCoreApplication
 
 from .constants import Names, Numbers
 from .feature_creator import FeatureCreator
-from .logs_and_errors import log_debug
+from .logs_and_errors import log_debug, lvl
 
 
 class PipeAnalysisResult(NamedTuple):
@@ -96,7 +96,19 @@ class TIntersectionAnalyzer(FeatureCreator):
                 ]
                 if dimensioned_main_pipes:
                     bend_pipe = max(dimensioned_main_pipes, key=lambda item: item[0])[1]
-            created_count += self.create_bend(point, [bend_pipe], bend_angle, note)
+            bend_direction: QgsPointXY | None = self.get_other_endpoint(
+                bend_pipe, point
+            )
+            if bend_direction:
+                created_count += self._create_t_bend(
+                    point, bend_direction, [bend_pipe], bend_angle, note
+                )
+            else:
+                log_debug(
+                    f"Could not determine direction for bend on pipe "
+                    f"'{bend_pipe.attribute('original_fid')}'.",
+                    lvl.Warning,
+                )
 
         # Build the note with main pipe IDs and dimensions
         note_parts: list[str] = []
@@ -167,8 +179,9 @@ class TIntersectionAnalyzer(FeatureCreator):
             # fmt: off
             note: str = QCoreApplication.translate("feature_note", "Bend in main pipe (behind T-piece)")  # noqa: E501
             # fmt: on
-            created_count += self.create_bend(
-                point, main_pipe_features, bend_angle, note
+            bend_direction: QgsPointXY = max((p_before, p_after), key=point.distance)
+            created_count += self._create_t_bend(
+                point, bend_direction, main_pipe_features, bend_angle, note
             )
 
         # 1.1 Check for a bend in the connecting pipe
@@ -409,6 +422,20 @@ class TIntersectionAnalyzer(FeatureCreator):
             note: str = QCoreApplication.translate("feature_note", "Bend in connecting pipe (doesn't join the T-intersection at 90° angle.)")  # noqa: E501
             # fmt: on
             # Create a bend regarding the connecting pipe
-            return self.create_bend(point, [connecting_pipe], min_dev, note)
+            return self._create_t_bend(point, p_conn, [connecting_pipe], min_dev, note)
 
         return 0
+
+    def _create_t_bend(
+        self,
+        point: QgsPointXY,
+        direction_point: QgsPointXY,
+        features: list[QgsFeature],
+        angle: float,
+        note: str,
+    ) -> int:
+        """Create a bend offset from a T-piece along its affected pipe."""
+        bend_point: QgsPointXY = point.project(
+            Numbers.distance_t_bend, point.azimuth(direction_point)
+        )
+        return self.create_bend(bend_point, features, angle, note)
