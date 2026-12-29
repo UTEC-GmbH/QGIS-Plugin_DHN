@@ -211,10 +211,20 @@ class PointOfInterestClassifier(FeatureCreator):
         main_pipe_feature: QgsFeature = feat2 if is_endpoint1 else feat1
         connecting_pipe: QgsFeature = feat1 if is_endpoint1 else feat2
 
+        main_id = (
+            main_pipe_feature.attribute("original_fid")
+            if main_pipe_feature.fields().lookupField("original_fid") != -1
+            else main_pipe_feature.id()
+        )
+        conn_id = (
+            connecting_pipe.attribute("original_fid")
+            if connecting_pipe.fields().lookupField("original_fid") != -1
+            else connecting_pipe.id()
+        )
         log_debug(
             f"Processing pseudo T-intersection between "
-            f"main pipe '{main_pipe_feature.attribute('original_fid')}' and "
-            f"connecting pipe '{connecting_pipe.attribute('original_fid')}'"
+            f"main pipe '{main_id}' and "
+            f"connecting pipe '{conn_id}'"
         )
 
         # To determine the geometry of the main pipe, we need the vertices of
@@ -258,8 +268,8 @@ class PointOfInterestClassifier(FeatureCreator):
         elif len(features) == 2:  # noqa: PLR2004
             # This is an intersection of two features.
             # It can be a bend, a reducer, or both.
-            p1 = self.get_other_endpoint(features[0], point)
-            p3 = self.get_other_endpoint(features[1], point)
+            p1 = self.get_adjacent_vertex_at_endpoint(features[0], point)
+            p3 = self.get_adjacent_vertex_at_endpoint(features[1], point)
 
             # Check for a dimension change and create reducers if needed.
             if self.dim_field_name:

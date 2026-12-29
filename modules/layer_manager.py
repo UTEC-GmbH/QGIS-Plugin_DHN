@@ -364,7 +364,7 @@ class LayerManager:
         )
 
         # 3. Populate the temporary layer with features and mapped attributes
-        merger = LineMerger(self.new_point_layer)
+        merger = LineMerger(None)
         new_features: list[QgsFeature] = merger.create_merged_line_features(
             self.selected_layer,
             temp_pipe_layer.fields(),

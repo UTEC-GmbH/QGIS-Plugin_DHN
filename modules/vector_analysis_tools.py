@@ -18,7 +18,7 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
-from .constants import Names, NewPointLayerFields, Numbers
+from .constants import Names, NewLineLayerFields, NewPointLayerFields, Numbers
 from .logs_and_errors import log_debug, lvl
 
 if TYPE_CHECKING:
@@ -82,8 +82,12 @@ class VectorAnalysisTools:
                 None,
             )
 
-        dim_name: str | None = _find(Names.sel_layer_field_dim)
-        load_name: str | None = _find(Names.sel_layer_field_load)
+        dim_name: str | None = _find(
+            (NewLineLayerFields.dim.field_name, *Names.sel_layer_field_dim)
+        )
+        load_name: str | None = _find(
+            (NewLineLayerFields.load.field_name, *Names.sel_layer_field_load)
+        )
 
         if dim_name:
             log_debug(f"Found dimension field: '{dim_name}'", lvl.Success)
@@ -126,6 +130,45 @@ class VectorAnalysisTools:
 
         return self.new_layer.addFeature(new_feature)
 
+    @staticmethod
+    def _is_valid_value(value: object) -> bool:
+        """Return True if an attribute value is neither None nor QVariant NULL."""
+        return value is not None and not (
+            hasattr(value, "isNull") and value.isNull()
+        )
+
+    @classmethod
+    def _get_feature_original_ids(cls, feature: QgsFeature) -> set[int]:
+        """Return original feature IDs for a source or merged pipe feature."""
+        fields: QgsFields = feature.fields()
+        original_ids: set[int] = set()
+
+        for field_name in ("original_fid", NewLineLayerFields.org_id.field_name):
+            if fields.lookupField(field_name) != -1:
+                val = feature.attribute(field_name)
+                if cls._is_valid_value(val):
+                    try:
+                        original_ids.add(int(val))
+                    except (TypeError, ValueError):
+                        pass
+
+        notes_field: str = NewLineLayerFields.notes.field_name
+        if fields.lookupField(notes_field) != -1:
+            notes = str(feature.attribute(notes_field) or "")
+            marker = "Merger of Original IDs: ["
+            merged_ids = notes.partition(marker)[2].partition("]")[0]
+            for raw_id in merged_ids.split(","):
+                if stripped := raw_id.strip():
+                    try:
+                        original_ids.add(int(stripped))
+                    except ValueError:
+                        pass
+
+        if not original_ids:
+            original_ids.add(feature.id())
+
+        return original_ids
+
     def get_connected_attributes(self, connected_features: list[QgsFeature]) -> dict:
         """Extract attributes from connected features.
 
@@ -142,7 +185,11 @@ class VectorAnalysisTools:
 
         # Get connected feature IDs (line objects)
         connected_ids: list[int] = sorted(
-            {feature.attribute("original_fid") for feature in connected_features}
+            {
+                orig_id
+                for feature in connected_features
+                for orig_id in self._get_feature_original_ids(feature)
+            }
         )
         attributes: dict = {
             NewPointLayerFields.connected_fid.field_name: Names.separator.join(
@@ -153,9 +200,10 @@ class VectorAnalysisTools:
         if self.dim_field_name and (
             dims := sorted(
                 {
-                    int(feat[self.dim_field_name])
+                    int(val)
                     for feat in connected_features
-                    if feat.attribute(self.dim_field_name) is not None
+                    if (val := feat.attribute(self.dim_field_name)) is not None
+                    and not (hasattr(val, "isNull") and val.isNull())
                 },
                 reverse=True,
             )
@@ -327,9 +375,14 @@ class VectorAnalysisTools:
 
         # Ensure the point is actually on the line
         if dist_sq < 0 or dist_sq > Numbers.tiny_number**2:
+            feat_id = (
+                feature.attribute("original_fid")
+                if feature.fields().lookupField("original_fid") != -1
+                else feature.id()
+            )
             log_debug(
                 f"Point {point.asWkt()} is not on the line geometry of "
-                f"feature {feature.attribute('original_fid')}.",
+                f"feature {feat_id}.",
                 lvl.Warning,
             )
             return None, None
@@ -340,9 +393,13 @@ class VectorAnalysisTools:
             p_before = QgsPointXY(geom.vertexAt(after_vertex_idx - 1))
             p_after = QgsPointXY(geom.vertexAt(after_vertex_idx))
         except ValueError:
+            feat_id = (
+                feature.attribute("original_fid")
+                if feature.fields().lookupField("original_fid") != -1
+                else feature.id()
+            )
             log_debug(
-                f"Invalid vertex index for feature "
-                f"'{feature.attribute('original_fid')}'.",
+                f"Invalid vertex index for feature '{feat_id}'.",
                 lvl.Warning,
             )
             return None, None
@@ -391,28 +448,84 @@ class VectorAnalysisTools:
         p2: QgsPointXY = endpoints[1]
         return p2 if p1.distance(reference_point) < p2.distance(reference_point) else p1
 
+    def get_adjacent_vertex_at_endpoint(
+        self, feature: QgsFeature, endpoint: QgsPointXY
+    ) -> QgsPointXY | None:
+        """Return the vertex immediately adjacent to an endpoint of a line feature.
+
+        For merged polylines with multiple vertices, this returns the next vertex
+        along the line starting from ``endpoint`` rather than the far endpoint.
+        Falls back to ``get_other_endpoint`` if no distinct adjacent vertex is
+        found.
+        """
+        geom: QgsGeometry = feature.geometry()
+        if not geom or geom.isNull() or geom.isEmpty():
+            return None
+
+        wkb_type: Qgis.WkbType = geom.wkbType()
+        lines: list = []
+        if wkb_type == QgsWkbTypes.LineString:
+            lines.append(geom.asPolyline())
+        elif wkb_type == QgsWkbTypes.MultiLineString:
+            lines.extend(geom.asMultiPolyline())
+
+        for line in lines:
+            if len(line) < 2:  # noqa: PLR2004
+                continue
+            if endpoint.compare(QgsPointXY(line[0]), Numbers.tiny_number):
+                for pt in line[1:]:
+                    candidate = QgsPointXY(pt)
+                    if not endpoint.compare(candidate, Numbers.tiny_number):
+                        return candidate
+            if endpoint.compare(QgsPointXY(line[-1]), Numbers.tiny_number):
+                for pt in reversed(line[:-1]):
+                    candidate = QgsPointXY(pt)
+                    if not endpoint.compare(candidate, Numbers.tiny_number):
+                        return candidate
+
+        return self.get_other_endpoint(feature, endpoint)
+
     def get_point_along_line(
         self, start_point: QgsPointXY, feature: QgsFeature, distance: float
     ) -> QgsPointXY | None:
-        """Calculate a point at a specific distance from the start point.
+        """Calculate a point at a specific distance along a line feature.
 
-        This method projects a point from `start_point` towards the other end of
-        the feature's geometry. `start_point` is assumed to be one of the
-        feature's endpoints.
+        Follows the actual polyline geometry from ``start_point`` so that
+        points placed on merged polylines remain on the line even across bends.
 
         Args:
-            start_point: The starting point on the line (must be an endpoint).
+            start_point: The starting point on the line.
             feature: The line feature.
             distance: The distance to move along the line.
 
         Returns:
-            The calculated point, or None if the other endpoint cannot be found.
+            The calculated point on the line, or None if geometry is invalid.
         """
-        other_endpoint: QgsPointXY | None = self.get_other_endpoint(
-            feature, start_point
-        )
-        if not other_endpoint:
+        geom: QgsGeometry = feature.geometry()
+        if not geom or geom.isNull() or geom.isEmpty():
             return None
 
-        azimuth: float = start_point.azimuth(other_endpoint)
-        return start_point.project(distance, azimuth)
+        total_length: float = geom.length()
+        if total_length <= 0:
+            return None
+
+        if distance <= 0:
+            return QgsPointXY(start_point)
+
+        start_dist: float = geom.lineLocatePoint(QgsGeometry.fromPointXY(start_point))
+        if start_dist < 0:
+            return None
+
+        if start_dist <= Numbers.tiny_number:
+            target_dist = min(distance, total_length)
+        elif abs(total_length - start_dist) <= Numbers.tiny_number:
+            target_dist = max(0.0, total_length - distance)
+        elif start_dist > total_length / 2:
+            target_dist = max(0.0, start_dist - distance)
+        else:
+            target_dist = min(total_length, start_dist + distance)
+
+        interpolated: QgsGeometry = geom.interpolate(target_dist)
+        if interpolated.isNull() or interpolated.isEmpty():
+            return None
+        return QgsPointXY(interpolated.asPoint())

@@ -320,6 +320,7 @@ class Numbers:
     distance_t_bend: float = 0.25  # The distance between T-piece and bend.
 
     search_radius: float = 0.05  # Search radius for finding intersections.
+    drawing_tolerance: float = 0.10  # Drawing tolerance (buffer) in meters to compensate for drawing inaccuracies.
 
     tiny_number: float = 1e-6  # A small number used for floating point comparisons.
 

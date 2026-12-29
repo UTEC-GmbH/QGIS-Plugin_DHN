@@ -319,15 +319,18 @@ class DHN(QObject):
                 if not reprojected_layer:
                     raise_runtime_error("Reprojected layer is not initialized.")
 
+                # --- Create cleaned and merged line layer first ---
+                pipe_layer_copy: QgsVectorLayer = self.layer_manager.create_line_layer()
+
                 # Create a temporary layer for the results
                 temp_point_layer = self.layer_manager.create_temporary_point_layer()
 
                 finder = PointOfInterestClassifier(
-                    selected_layer=reprojected_layer,
+                    selected_layer=pipe_layer_copy,
                     temp_point_layer=temp_point_layer,
                 )
 
-                # Run the analysis
+                # Run the analysis on the cleaned line layer
                 finder.find_features(progress_bar, update_text)
 
                 # Copy features from the temporary layer to the final layer
@@ -346,7 +349,6 @@ class DHN(QObject):
                 # fmt: off
                 update_text(QCoreApplication.translate("progress_bar", "Classifying pipes..."))
                 # fmt: on
-                pipe_layer_copy: QgsVectorLayer = self.layer_manager.create_line_layer()
                 classifier = PipeClassifier(pipe_layer_copy, new_layer)
                 classifier.classify_pipes()
 

@@ -59,10 +59,10 @@ class TIntersectionAnalyzer(FeatureCreator):
             return self.create_questionable_point(point, features, note=note_text)
 
         # 2. Get the remote endpoints of the main pipe
-        p_main_1: QgsPointXY | None = self.get_other_endpoint(
+        p_main_1: QgsPointXY | None = self.get_adjacent_vertex_at_endpoint(
             pipe_analysis.main_pipe[0], point
         )
-        p_main_2: QgsPointXY | None = self.get_other_endpoint(
+        p_main_2: QgsPointXY | None = self.get_adjacent_vertex_at_endpoint(
             pipe_analysis.main_pipe[1], point
         )
 
@@ -90,13 +90,14 @@ class TIntersectionAnalyzer(FeatureCreator):
             bend_pipe: QgsFeature = pipe_analysis.main_pipe[0]
             if self.dim_field_name:
                 dimensioned_main_pipes: list[tuple[int, QgsFeature]] = [
-                    (int(feature.attribute(self.dim_field_name)), feature)
+                    (int(val), feature)
                     for feature in pipe_analysis.main_pipe
-                    if feature.attribute(self.dim_field_name) is not None
+                    if (val := feature.attribute(self.dim_field_name)) is not None
+                    and not (hasattr(val, "isNull") and val.isNull())
                 ]
                 if dimensioned_main_pipes:
                     bend_pipe = max(dimensioned_main_pipes, key=lambda item: item[0])[1]
-            bend_direction: QgsPointXY | None = self.get_other_endpoint(
+            bend_direction: QgsPointXY | None = self.get_adjacent_vertex_at_endpoint(
                 bend_pipe, point
             )
             if bend_direction:
@@ -104,16 +105,25 @@ class TIntersectionAnalyzer(FeatureCreator):
                     point, bend_direction, [bend_pipe], bend_angle, note
                 )
             else:
+                bend_id = (
+                    bend_pipe.attribute("original_fid")
+                    if bend_pipe.fields().lookupField("original_fid") != -1
+                    else bend_pipe.id()
+                )
                 log_debug(
-                    f"Could not determine direction for bend on pipe "
-                    f"'{bend_pipe.attribute('original_fid')}'.",
+                    f"Could not determine direction for bend on pipe '{bend_id}'.",
                     lvl.Warning,
                 )
 
         # Build the note with main pipe IDs and dimensions
         note_parts: list[str] = []
         for feature in pipe_analysis.main_pipe:
-            part: str = str(feature.attribute("original_fid"))
+            feat_id = (
+                feature.attribute("original_fid")
+                if feature.fields().lookupField("original_fid") != -1
+                else feature.id()
+            )
+            part: str = str(feat_id)
             if self.dim_field_name and (dim := feature.attribute(self.dim_field_name)):
                 part += f" ({Names.dim_prefix}{dim})"
             note_parts.append(part)
@@ -157,10 +167,20 @@ class TIntersectionAnalyzer(FeatureCreator):
             The number of features created.
         """
 
+        conn_id = (
+            connecting_pipe.attribute("original_fid")
+            if connecting_pipe.fields().lookupField("original_fid") != -1
+            else connecting_pipe.id()
+        )
+        main_id = (
+            main_pipe_feature.attribute("original_fid")
+            if main_pipe_feature.fields().lookupField("original_fid") != -1
+            else main_pipe_feature.id()
+        )
         log_debug(
             f"Processing intersection between "
-            f"connecting pipe '{connecting_pipe.attribute('original_fid')}' "
-            f"and main pipe '{main_pipe_feature.attribute('original_fid')}'"
+            f"connecting pipe '{conn_id}' "
+            f"and main pipe '{main_id}'"
         )
 
         created_count: int = 0
@@ -190,7 +210,12 @@ class TIntersectionAnalyzer(FeatureCreator):
         )
 
         # 2. Build the note and create the T-piece
-        part: str = str(main_pipe_feature.attribute("original_fid"))
+        main_id = (
+            main_pipe_feature.attribute("original_fid")
+            if main_pipe_feature.fields().lookupField("original_fid") != -1
+            else main_pipe_feature.id()
+        )
+        part: str = str(main_id)
         if self.dim_field_name and (
             dim := main_pipe_feature.attribute(self.dim_field_name)
         ):
@@ -287,7 +312,7 @@ class TIntersectionAnalyzer(FeatureCreator):
         """
         # log_prefix: str = "Find Main Pipe → "
         feature_endpoints: dict[int, QgsPointXY | None] = {
-            f.id(): self.get_other_endpoint(f, point) for f in features
+            f.id(): self.get_adjacent_vertex_at_endpoint(f, point) for f in features
         }
 
         min_angle: float = Numbers.circle_full
@@ -397,7 +422,9 @@ class TIntersectionAnalyzer(FeatureCreator):
         Returns:
             1 if a bend was created, 0 otherwise.
         """
-        p_conn: QgsPointXY | None = self.get_other_endpoint(connecting_pipe, point)
+        p_conn: QgsPointXY | None = self.get_adjacent_vertex_at_endpoint(
+            connecting_pipe, point
+        )
         if not p_conn:
             return 0
 
@@ -435,7 +462,18 @@ class TIntersectionAnalyzer(FeatureCreator):
         note: str,
     ) -> int:
         """Create a bend offset from a T-piece along its affected pipe."""
-        bend_point: QgsPointXY = point.project(
-            Numbers.distance_t_bend, point.azimuth(direction_point)
-        )
+        bend_point: QgsPointXY | None = None
+        if (
+            features
+            and (geom := features[0].geometry())
+            and not geom.isEmpty()
+            and self.is_endpoint(point, features[0])
+        ):
+            bend_point = self.get_point_along_line(
+                point, features[0], Numbers.distance_t_bend
+            )
+        if bend_point is None:
+            bend_point = point.project(
+                Numbers.distance_t_bend, point.azimuth(direction_point)
+            )
         return self.create_bend(bend_point, features, angle, note)

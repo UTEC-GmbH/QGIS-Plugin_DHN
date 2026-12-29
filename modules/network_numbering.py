@@ -67,13 +67,15 @@ class NetworkNumberer:
 
         # 1. Build a graph of the main pipe network.
         main_graph: MainPipeGraph = self._build_main_pipe_graph()
+        log_debug(
+            f"Main pipe graph built: {len(main_graph.pipe_info)} pipes, "
+            f"{len(main_graph.adjacency)} nodes."
+        )
         if not main_graph.adjacency:
             return
 
         # 2. Orient the network by depth, starting from a root node.
-        heating_plant_fid: int | None = (
-            self._determine_heating_plant_feature_id()
-        )
+        heating_plant_fid: int | None = self._determine_heating_plant_feature_id()
         heating_plant_root: Node | None = None
         if heating_plant_fid is not None:
             heating_plant_feat: QgsFeature = self.point_layer.getFeature(
@@ -91,6 +93,11 @@ class NetworkNumberer:
             main_graph.adjacency,
             heating_plant_root,
         )
+        log_debug(
+            f"Network oriented from root {orientation.root} "
+            f"(heating_plant_root={heating_plant_root}): "
+            f"{len(orientation.node_depth)} reachable nodes."
+        )
 
         # 3. Trace the main branches of the network.
         branches: list[tuple[Node, list[NetworkEdge]]] = self._trace_network_branches(
@@ -98,6 +105,10 @@ class NetworkNumberer:
             main_graph.pipe_info,
             orientation.root,
             orientation.node_depth,
+        )
+        total_branch_edges = sum(len(edges) for _, edges in branches)
+        log_debug(
+            f"Traced {len(branches)} branches with {total_branch_edges} total edges."
         )
 
         # 4. Map house connections to their corresponding main network nodes.
@@ -138,9 +149,7 @@ class NetworkNumberer:
         max_dim: int | None = None
 
         house_connections = [
-            feat
-            for feat in all_features
-            if feat.attribute(idx_type) == house_conn_type
+            feat for feat in all_features if feat.attribute(idx_type) == house_conn_type
         ]
         if idx_load_heat != -1:
             for feat in house_connections:

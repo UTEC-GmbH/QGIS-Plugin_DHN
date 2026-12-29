@@ -5,6 +5,7 @@ version=1.3
 changelog=
     Version 1.3:
     - 👍 Verbesserung: Bögen an T-Stücken am betroffenen Rohr
+    - 👍 Verbesserung: Bezeichnungen (Nummerierungen) der Netzbestandteile
     - 👍 Verbesserung: Excel - Übergabe zur Rohrnetzberechnungstabelle verbessert
     - 👍 Verbesserung: Wenn die Heizzentrale nicht über die Leistung gefunden werden kann, wird die Rohrdimension verwendet
     - 🐞 bugfix: an T-Stücken werden keine Leitungen mit Länge 0 mehr erzeugt

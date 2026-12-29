@@ -251,6 +251,9 @@ class LineMerger:
             feature.id(): feature for feature in source_layer.getFeatures()
         }
 
+        tolerance: float = Numbers.drawing_tolerance
+        cleaned_parts: list[tuple[int, int, list[QgsPointXY]]] = []
+
         for feature in features_map.values():
             geom: QgsGeometry = feature.geometry()
             if not geom:
@@ -261,44 +264,194 @@ class LineMerger:
             )
 
             for idx, part_points in enumerate(parts):
-                if len(part_points) < 2:  # noqa: PLR2004
+                cleaned: list[QgsPointXY] = self._clean_part_points(
+                    part_points, tolerance
+                )
+                if len(cleaned) >= 2:  # noqa: PLR2004
+                    cleaned_parts.append((feature.id(), idx, cleaned))
+
+        snapped_parts: list[tuple[int, int, list[QgsPointXY]]] = self._snap_endpoints(
+            cleaned_parts, tolerance
+        )
+        snapped_parts = self._snap_endpoints_to_interiors(snapped_parts, tolerance)
+
+        endpoint_split_points: set[Node] = split_points
+        if not split_points:
+            endpoint_split_points, split_point_geoms, sp_index = (
+                self._collect_endpoint_split_points(snapped_parts)
+            )
+
+        split_part_count: int = 0
+        for fid, idx, part_points in snapped_parts:
+            # Inject points that lie on segments as new vertices
+            modified_points: list[QgsPointXY] = self._inject_split_points_into_part(
+                part_points, sp_index, split_point_geoms
+            )
+
+            # Split the part into segments at the split points
+            segments: list[list[QgsPointXY]] = self._split_part_at_points(
+                modified_points, endpoint_split_points
+            )
+            if len(segments) > 1:
+                split_part_count += 1
+
+            for segment_index, segment in enumerate(segments):
+                if len(segment) < 2:  # noqa: PLR2004
                     continue
 
-                # Inject points that lie on segments as new vertices
-                modified_points: list[QgsPointXY] = self._inject_split_points_into_part(
-                    part_points, sp_index, split_point_geoms
+                start_node = Node(
+                    x=round(segment[0].x(), 4), y=round(segment[0].y(), 4)
                 )
-
-                # Split the part into segments at the split points
-                segments: list[list[QgsPointXY]] = self._split_part_at_points(
-                    modified_points, split_points
+                end_node = Node(
+                    x=round(segment[-1].x(), 4), y=round(segment[-1].y(), 4)
                 )
+                if not any(
+                    Node(round(point.x(), 4), round(point.y(), 4)) != start_node
+                    for point in segment[1:]
+                ):
+                    continue
 
-                for segment_index, segment in enumerate(segments):
-                    if len(segment) < 2:  # noqa: PLR2004
-                        continue
-
-                    start_node = Node(
-                        x=round(segment[0].x(), 4), y=round(segment[0].y(), 4)
-                    )
-                    end_node = Node(
-                        x=round(segment[-1].x(), 4), y=round(segment[-1].y(), 4)
-                    )
-                    if not any(
-                        Node(round(point.x(), 4), round(point.y(), 4)) != start_node
-                        for point in segment[1:]
-                    ):
-                        continue
-
-                    edge_id = EdgeID(feature.id(), idx, segment_index)
-                    edges[edge_id] = GraphEdge(edge_id, segment, start_node, end_node)
+                edge_id = EdgeID(fid, idx, segment_index)
+                edges[edge_id] = GraphEdge(edge_id, segment, start_node, end_node)
 
         node_to_edges: dict[Node, list[GraphEdge]] = {}
         for edge in edges.values():
             node_to_edges.setdefault(edge.start_node, []).append(edge)
             node_to_edges.setdefault(edge.end_node, []).append(edge)
 
+        log_debug(
+            f"LineMerger graph: {len(cleaned_parts)} cleaned parts, "
+            f"{split_part_count} parts split, {len(edges)} edges, "
+            f"{len(node_to_edges)} nodes."
+        )
         return GraphStructure(edges, features_map, node_to_edges)
+
+    @staticmethod
+    def _clean_part_points(
+        part_points: list[QgsPointXY], tolerance: float
+    ) -> list[QgsPointXY]:
+        """Remove vertices closer than tolerance
+        and discard parts shorter than tolerance.
+        """
+        if len(part_points) < 2:  # noqa: PLR2004
+            return []
+
+        cleaned: list[QgsPointXY] = [part_points[0]]
+        for point in part_points[1:-1]:
+            if point.distance(cleaned[-1]) >= tolerance:
+                cleaned.append(point)
+
+        last_point = part_points[-1]
+        if last_point.distance(cleaned[-1]) >= tolerance:
+            cleaned.append(last_point)
+        elif len(cleaned) > 1:
+            cleaned[-1] = last_point
+
+        if len(cleaned) < 2:  # noqa: PLR2004
+            return []
+
+        total_length: float = sum(
+            cleaned[i].distance(cleaned[i + 1]) for i in range(len(cleaned) - 1)
+        )
+        if total_length < tolerance:
+            return []
+
+        return cleaned
+
+    @staticmethod
+    def _snap_endpoints(
+        parts_by_feature: list[tuple[int, int, list[QgsPointXY]]],
+        tolerance: float,
+    ) -> list[tuple[int, int, list[QgsPointXY]]]:
+        """Snap endpoints that are within tolerance of each other
+        to a shared coordinate.
+        """
+        clusters: list[QgsPointXY] = []
+
+        def snap_point(pt: QgsPointXY) -> QgsPointXY:
+            for rep in clusters:
+                if pt.distance(rep) < tolerance:
+                    return rep
+            clusters.append(pt)
+            return pt
+
+        snapped: list[tuple[int, int, list[QgsPointXY]]] = []
+        for fid, idx, pts in parts_by_feature:
+            new_pts = list(pts)
+            new_pts[0] = snap_point(new_pts[0])
+            new_pts[-1] = snap_point(new_pts[-1])
+            if new_pts[0].distance(new_pts[-1]) >= tolerance or len(new_pts) > 2:  # noqa: PLR2004
+                snapped.append((fid, idx, new_pts))
+
+        return snapped
+
+    @staticmethod
+    def _snap_endpoints_to_interiors(
+        snapped_parts: list[tuple[int, int, list[QgsPointXY]]],
+        tolerance: float,
+    ) -> list[tuple[int, int, list[QgsPointXY]]]:
+        """Snap part endpoints that lie within tolerance of another part's interior."""
+        part_geoms: list[QgsGeometry] = [
+            QgsGeometry.fromPolylineXY(pts) for _, _, pts in snapped_parts
+        ]
+        index = QgsSpatialIndex()
+        for i, geom in enumerate(part_geoms):
+            feat = QgsFeature(i)
+            feat.setGeometry(geom)
+            index.addFeature(feat)
+
+        result: list[tuple[int, int, list[QgsPointXY]]] = []
+        for i, (fid, idx, pts) in enumerate(snapped_parts):
+            new_pts = list(pts)
+            for end_idx in (0, -1):
+                ep = new_pts[end_idx]
+                ep_geom = QgsGeometry.fromPointXY(ep)
+                bbox = ep_geom.boundingBox()
+                bbox.grow(tolerance)
+                best_pt: QgsPointXY | None = None
+                best_dist: float = tolerance
+                for cand_i in index.intersects(bbox):
+                    if cand_i == i:
+                        continue
+                    cand_pts = snapped_parts[cand_i][2]
+                    if (
+                        ep.distance(cand_pts[0]) < tolerance
+                        or ep.distance(cand_pts[-1]) < tolerance
+                    ):
+                        continue
+                    cand_geom = part_geoms[cand_i]
+                    dist = cand_geom.distance(ep_geom)
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_pt = cand_geom.nearestPoint(ep_geom).asPoint()
+                if best_pt is not None:
+                    new_pts[end_idx] = best_pt
+            result.append((fid, idx, new_pts))
+
+        return result
+
+    @staticmethod
+    def _collect_endpoint_split_points(
+        snapped_parts: list[tuple[int, int, list[QgsPointXY]]],
+    ) -> tuple[set[Node], dict[int, QgsPointXY], QgsSpatialIndex]:
+        """Collect all part endpoints as candidate split points for T-intersections."""
+        split_points: set[Node] = set()
+        split_point_geoms: dict[int, QgsPointXY] = {}
+        sp_index = QgsSpatialIndex()
+        point_id: int = 1
+
+        for _, _, pts in snapped_parts:
+            for pt in (pts[0], pts[-1]):
+                node = Node(round(pt.x(), 4), round(pt.y(), 4))
+                if node not in split_points:
+                    split_points.add(node)
+                    split_point_geoms[point_id] = pt
+                    feat = QgsFeature(point_id)
+                    feat.setGeometry(QgsGeometry.fromPointXY(pt))
+                    sp_index.addFeature(feat)
+                    point_id += 1
+
+        return split_points, split_point_geoms, sp_index
 
     def _inject_split_points_into_part(
         self,
@@ -317,16 +470,17 @@ class LineMerger:
             A new list of points for the part, with injected vertices.
         """
         part_geom: QgsGeometry = QgsGeometry.fromPolylineXY(part_points)
-        candidate_ids: list[int] = sp_index.intersects(part_geom.boundingBox())
+        search_bbox = part_geom.boundingBox()
+        search_bbox.grow(Numbers.drawing_tolerance)
+        candidate_ids: list[int] = sp_index.intersects(search_bbox)
         points_on_part: dict[Node, QgsPointXY] = {}
         for candidate_id in candidate_ids:
             split_point: QgsPointXY = split_point_geoms[candidate_id]
-            if (
-                part_geom.distance(QgsGeometry.fromPointXY(split_point))
-                < Numbers.tiny_number
-            ):
-                node = Node(round(split_point.x(), 4), round(split_point.y(), 4))
-                points_on_part.setdefault(node, split_point)
+            pt_geom = QgsGeometry.fromPointXY(split_point)
+            if part_geom.distance(pt_geom) < Numbers.drawing_tolerance:
+                nearest_pt: QgsPointXY = part_geom.nearestPoint(pt_geom).asPoint()
+                node = Node(round(nearest_pt.x(), 4), round(nearest_pt.y(), 4))
+                points_on_part.setdefault(node, nearest_pt)
 
         if not points_on_part:
             return part_points
@@ -447,6 +601,8 @@ class LineMerger:
 
         while current_node not in context.split_points:
             candidates: list[GraphEdge] = context.node_to_edges.get(current_node, [])
+            if len(candidates) != 2:  # noqa: PLR2004
+                break
             valid_next: list[GraphEdge] = [
                 candidate
                 for candidate in candidates
