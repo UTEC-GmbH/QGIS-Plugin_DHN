@@ -4,6 +4,7 @@ This module contains the ExcelExporter class for exporting results.
 """
 
 import copy
+import math
 import posixpath
 import re
 import tempfile
@@ -14,10 +15,8 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from qgis.core import (
-    QgsCoordinateTransformContext,
     QgsFeature,
     QgsVariantUtils,
-    QgsVectorFileWriter,
     QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QCoreApplication
@@ -35,7 +34,12 @@ from .logs_and_errors import log_debug, lvl, raise_runtime_error
 _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _DOCUMENT_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
-_CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+_TEMPLATE_FILE_NAME = "UTEC_Netzanalyse.xlsm"
+_SUMMARY_SHEET_NAME = "QGIS - Massen"
+_FITTINGS_SHEET_NAME = "QGIS - Formteile"
+_PIPE_RUNS_SHEET_NAME = "QGIS - Trassen"
+_HANDOVER_SHEET_NAME = "Eingabe - Netz"
+_HANDOVER_ANCHOR_NAME = "Teilstrecke"
 _T_JUNCTION_PIPE_COUNT = 3
 _T_JUNCTION_BRANCH_PIPE_COUNT = 1
 _T_JUNCTION_MAIN_PIPE_COUNT = 2
@@ -98,7 +102,7 @@ class ExcelExporter:
     def export_results(
         self, fittings_layer: QgsVectorLayer, pipe_layer: QgsVectorLayer
     ) -> None:
-        """Export the analysis results to an XLSX file.
+        """Export the analysis results into a copy of the Excel template.
 
         Args:
             fittings_layer: The layer containing the point features (fittings).
@@ -112,22 +116,21 @@ class ExcelExporter:
         layer_name: str = fittings_layer.name().removesuffix(
             Names.new_fittings_layer_suffix
         )
-        output_file_name: str = f"{Names.excel_file_output} - {layer_name}.xlsx"
+        output_file_name: str = f"{Names.excel_file_output} - {layer_name}.xlsm"
         output_path: Path = output_dir / output_file_name
+
+        template_path: Path = PluginContext.resources_path() / _TEMPLATE_FILE_NAME
+        if not template_path.is_file():
+            raise_runtime_error(f"Excel template not found: {template_path}")
 
         summary_data: _SummaryData = self._create_summary_data(
             fittings_layer, pipe_layer
         )
 
-        # --- Export point features (fittings) to plugin output file ---
-        sheet_name: str = QCoreApplication.translate("XlsxExport", "Fittings")
-        self._write_to_plugin_output_file(fittings_layer, output_path, sheet_name)
-
-        # --- Export line features (pipe runs) to plugin output file ---
-        sheet_name: str = QCoreApplication.translate("XlsxExport", "Pipe Runs")
-        self._write_to_plugin_output_file(pipe_layer, output_path, sheet_name)
-
-        self._write_summary_and_handover_sheets(output_path, summary_data)
+        self._write_results_to_template(
+            template_path, output_path, fittings_layer, pipe_layer, summary_data
+        )
+        log_debug(f"Excel file saved to \n{output_path}", lvl.Success)
 
     def _create_summary_data(
         self, fittings_layer: QgsVectorLayer, pipe_layer: QgsVectorLayer
@@ -632,204 +635,186 @@ class ExcelExporter:
 
         return " / ".join(category_parts)
 
-    def _locate_or_add_summary_sheet(
-        self,
-        sheets_element: ET.Element,
-        relationships_root: ET.Element,
-        content_types_root: ET.Element,
-        sheet_paths: dict[str, str],
-        summary_name: str,
-    ) -> tuple[ET.Element, str, dict[str, bytes]]:
-        """Find or create the summary sheet; return (sheet, path, additions)."""
-        summary_aliases = {summary_name, "Summary", "Zusammenfassung"}
-        summary_sheet = next(
-            (sheet for sheet in sheets_element if sheet.get("name") in summary_aliases),
-            None,
-        )
-        additions: dict[str, bytes] = {}
-        if summary_sheet is None:
-            summary_sheet, summary_sheet_path = self._add_summary_sheet(
-                sheets_element,
-                relationships_root,
-                content_types_root,
-                sheet_paths,
-                summary_name,
-            )
-            additions[summary_sheet_path] = b""
-        else:
-            relationship_id = summary_sheet.get(f"{{{_DOCUMENT_REL_NS}}}id")
-            summary_sheet_path = sheet_paths.get(relationship_id or "", "")
-            if not summary_sheet_path:
-                raise_runtime_error(
-                    "Could not locate the existing Excel summary sheet."
-                )
-            summary_sheet.set("name", summary_name)
-            sheets_element.remove(summary_sheet)
-            sheets_element.insert(0, summary_sheet)
-        return summary_sheet, summary_sheet_path, additions
-
-    def _locate_or_add_handover_sheet(
-        self,
-        sheets_element: ET.Element,
-        relationships_root: ET.Element,
-        content_types_root: ET.Element,
-        sheet_paths: dict[str, str],
-        summary_sheet: ET.Element,
-    ) -> tuple[ET.Element, str, dict[str, bytes]]:
-        """Find or create the handover sheet immediately after the summary."""
-        handover_sheet = next(
-            (sheet for sheet in sheets_element if sheet.get("name") == "Übergabe"),
-            None,
-        )
-        additions: dict[str, bytes] = {}
-        if handover_sheet is None:
-            handover_sheet, handover_sheet_path = self._add_summary_sheet(
-                sheets_element,
-                relationships_root,
-                content_types_root,
-                sheet_paths,
-                "Übergabe",
-            )
-            additions[handover_sheet_path] = b""
-        else:
-            relationship_id = handover_sheet.get(f"{{{_DOCUMENT_REL_NS}}}id")
-            handover_sheet_path = sheet_paths.get(relationship_id or "", "")
-            if not handover_sheet_path:
-                raise_runtime_error(
-                    "Could not locate the existing Excel handover sheet."
-                )
-
-        sheets_element.remove(handover_sheet)
-        insertion_index = list(sheets_element).index(summary_sheet) + 1
-        sheets_element.insert(insertion_index, handover_sheet)
-        return handover_sheet, handover_sheet_path, additions
-
-    def _locate_pipe_sheet(
-        self,
+    @staticmethod
+    def _locate_sheet_by_name(
         sheets_element: ET.Element,
         sheet_paths: dict[str, str],
+        sheet_name: str,
     ) -> tuple[ET.Element, str]:
-        """Find the pipe-runs sheet element and its archive path."""
-        pipe_sheet_name: str = QCoreApplication.translate("XlsxExport", "Pipe Runs")
-        pipe_sheet_aliases = {pipe_sheet_name, "Pipe Runs", "Leitungstrassen"}
-        pipe_sheet = next(
-            (
-                sheet
-                for sheet in sheets_element
-                if sheet.get("name") in pipe_sheet_aliases
-            ),
+        """Find a worksheet element by exact name and return (sheet, archive_path)."""
+        sheet = next(
+            (item for item in sheets_element if item.get("name") == sheet_name),
             None,
         )
-        if pipe_sheet is None:
-            raise_runtime_error(
-                f"Could not locate the Excel sheet '{pipe_sheet_name}'."
-            )
-        pipe_relationship_id = pipe_sheet.get(f"{{{_DOCUMENT_REL_NS}}}id")
-        pipe_sheet_path = sheet_paths.get(pipe_relationship_id or "", "")
-        if not pipe_sheet_path:
-            raise_runtime_error(
-                f"Could not locate the Excel sheet '{pipe_sheet_name}'."
-            )
-        return pipe_sheet, pipe_sheet_path
+        if sheet is None:
+            raise_runtime_error(f"Could not locate the Excel sheet '{sheet_name}'.")
+        relationship_id = sheet.get(f"{{{_DOCUMENT_REL_NS}}}id")
+        sheet_path = sheet_paths.get(relationship_id or "", "")
+        if not sheet_path:
+            raise_runtime_error(f"Could not locate the Excel sheet '{sheet_name}'.")
+        return sheet, sheet_path
 
-    def _write_summary_and_handover_sheets(
-        self, output_path: Path, summary_data: _SummaryData
+    @staticmethod
+    def _handover_start_row(workbook_root: ET.Element) -> int:
+        """Resolve the first data row below the named 'Teilstrecke' cell."""
+        defined_names = workbook_root.find(ExcelExporter._tag(_MAIN_NS, "definedNames"))
+        if defined_names is not None:
+            for defined_name in defined_names.findall(
+                ExcelExporter._tag(_MAIN_NS, "definedName")
+            ):
+                if defined_name.get("name") == _HANDOVER_ANCHOR_NAME:
+                    ref_text = (defined_name.text or "").strip()
+                    match = re.search(r"\$?[A-Z]+\$?(\d+)$", ref_text)
+                    if match is not None:
+                        return int(match.group(1)) + 1
+        raise_runtime_error(
+            f"Could not locate the named cell '{_HANDOVER_ANCHOR_NAME}' in the Excel template."
+        )
+
+    @staticmethod
+    def _set_full_calc_on_load(workbook_bytes: bytes) -> bytes:
+        """Ensure Excel recalculates all formulas when opening the workbook."""
+        workbook_text = workbook_bytes.decode("utf-8")
+        calc_pr_match = re.search(r"<calcPr\b([^>]*)/?>", workbook_text)
+        if calc_pr_match is not None:
+            attrs = calc_pr_match.group(1)
+            is_self_closing = calc_pr_match.group(0).endswith("/>")
+            attrs = attrs.rstrip("/ ")
+            for attr_name in ("fullCalcOnLoad", "forceFullCalc"):
+                if f"{attr_name}=" in attrs:
+                    attrs = re.sub(
+                        rf'{attr_name}="[^"]*"', f'{attr_name}="1"', attrs
+                    )
+                else:
+                    attrs = f'{attrs} {attr_name}="1"'
+            suffix = "/>" if is_self_closing else ">"
+            replacement = f"<calcPr{attrs}{suffix}"
+            updated_text = (
+                workbook_text[: calc_pr_match.start()]
+                + replacement
+                + workbook_text[calc_pr_match.end() :]
+            )
+        else:
+            updated_text = workbook_text.replace(
+                "</workbook>",
+                '<calcPr fullCalcOnLoad="1" forceFullCalc="1"/></workbook>',
+                1,
+            )
+        return updated_text.encode("utf-8")
+
+    @staticmethod
+    def _strip_calc_chain_reference(xml_bytes: bytes) -> bytes:
+        """Remove calcChain.xml references so Excel rebuilds the chain on open."""
+        xml_text = xml_bytes.decode("utf-8")
+        cleaned = re.sub(r"<[^>]*calcChain\.xml[^>]*/?>", "", xml_text)
+        return cleaned.encode("utf-8")
+
+    @staticmethod
+    def _serialize_preserving_root(original_bytes: bytes, root: ET.Element) -> bytes:
+        """Serialize an XML element while keeping any unused template xmlns prefixes."""
+        original_text = original_bytes.decode("utf-8")
+        orig_match = re.search(r"<([A-Za-z][A-Za-z0-9_:-]*)\b[^>]*>", original_text)
+        serialized_text = ExcelExporter._xml_bytes(root, _MAIN_NS).decode("utf-8")
+        if orig_match is None:
+            return serialized_text.encode("utf-8")
+        tag_name = orig_match.group(1)
+        ser_match = re.search(rf"<{re.escape(tag_name)}\b[^>]*>", serialized_text)
+        if ser_match is None:
+            return serialized_text.encode("utf-8")
+
+        orig_tag = orig_match.group(0)
+        ser_tag = ser_match.group(0)
+        missing_xmlns = [
+            match.group(0)
+            for match in re.finditer(r'\bxmlns:[A-Za-z0-9_.-]+="[^"]*"', orig_tag)
+            if match.group(0).split("=", 1)[0] not in ser_tag
+        ]
+        if missing_xmlns:
+            ser_tag = f"{ser_tag[:-1]} {' '.join(missing_xmlns)}>"
+            serialized_text = (
+                serialized_text[: ser_match.start()]
+                + ser_tag
+                + serialized_text[ser_match.end() :]
+            )
+        return serialized_text.encode("utf-8")
+
+    def _write_results_to_template(
+        self,
+        template_path: Path,
+        output_path: Path,
+        fittings_layer: QgsVectorLayer,
+        pipe_layer: QgsVectorLayer,
+        summary_data: _SummaryData,
     ) -> None:
-        """Write the formatted summary and handover sheets into the workbook."""
+        """Populate the template sheets and write the resulting XLSM file."""
         temp_path: Path | None = None
         try:
-            with zipfile.ZipFile(output_path, "r") as source:
-                names: set[str] = set(source.namelist())
-                workbook_root = ET.fromstring(source.read("xl/workbook.xml"))  # noqa: S314
+            with zipfile.ZipFile(template_path, "r") as source:
+                workbook_bytes = source.read("xl/workbook.xml")
+                workbook_root = ET.fromstring(workbook_bytes)  # noqa: S314
                 relationships_root = ET.fromstring(  # noqa: S314
                     source.read("xl/_rels/workbook.xml.rels")
                 )
-                content_types_root = ET.fromstring(source.read("[Content_Types].xml"))  # noqa: S314
-                styles_root = ET.fromstring(source.read("xl/styles.xml"))  # noqa: S314
-                shared_strings = (
-                    self._read_shared_strings(source)
-                    if "xl/sharedStrings.xml" in names
-                    else []
-                )
+                styles_bytes = source.read("xl/styles.xml")
+                styles_root = ET.fromstring(styles_bytes)  # noqa: S314
 
                 sheets_element = workbook_root.find(self._tag(_MAIN_NS, "sheets"))
                 if sheets_element is None:
                     raise_runtime_error("The Excel workbook has no sheets section.")
                 sheet_paths = self._worksheet_paths(sheets_element, relationships_root)
 
-                summary_name: str = QCoreApplication.translate("XlsxExport", "Summary")
-                (
-                    summary_sheet,
-                    summary_sheet_path,
-                    additions,
-                ) = self._locate_or_add_summary_sheet(
-                    sheets_element,
-                    relationships_root,
-                    content_types_root,
-                    sheet_paths,
-                    summary_name,
+                _, summary_sheet_path = self._locate_sheet_by_name(
+                    sheets_element, sheet_paths, _SUMMARY_SHEET_NAME
                 )
-                _handover_sheet, handover_sheet_path, handover_additions = (
-                    self._locate_or_add_handover_sheet(
-                        sheets_element,
-                        relationships_root,
-                        content_types_root,
-                        sheet_paths,
-                        summary_sheet,
-                    )
+                _, fittings_sheet_path = self._locate_sheet_by_name(
+                    sheets_element, sheet_paths, _FITTINGS_SHEET_NAME
                 )
-                additions.update(handover_additions)
-
-                _pipe_sheet, pipe_sheet_path = self._locate_pipe_sheet(
-                    sheets_element, sheet_paths
+                _, pipe_sheet_path = self._locate_sheet_by_name(
+                    sheets_element, sheet_paths, _PIPE_RUNS_SHEET_NAME
+                )
+                _, handover_sheet_path = self._locate_sheet_by_name(
+                    sheets_element, sheet_paths, _HANDOVER_SHEET_NAME
                 )
 
+                handover_start_row = self._handover_start_row(workbook_root)
                 style_ids = self._add_excel_styles(styles_root)
-                pipe_sheet_root = ET.fromstring(source.read(pipe_sheet_path))  # noqa: S314
-                self._apply_pipe_length_format(
-                    pipe_sheet_root,
-                    shared_strings,
-                    NewLineLayerFields.length.field_name,
-                    style_ids.length,
-                )
 
                 replacements = {
-                    "xl/workbook.xml": self._xml_bytes(workbook_root, _MAIN_NS),
-                    "xl/_rels/workbook.xml.rels": self._xml_bytes(
-                        relationships_root, _PACKAGE_REL_NS
+                    "xl/workbook.xml": self._set_full_calc_on_load(workbook_bytes),
+                    "xl/_rels/workbook.xml.rels": self._strip_calc_chain_reference(
+                        source.read("xl/_rels/workbook.xml.rels")
                     ),
-                    "[Content_Types].xml": self._xml_bytes(
-                        content_types_root, _CONTENT_TYPES_NS
+                    "[Content_Types].xml": self._strip_calc_chain_reference(
+                        source.read("[Content_Types].xml")
                     ),
-                    "xl/styles.xml": self._xml_bytes(styles_root, _MAIN_NS),
+                    "xl/styles.xml": self._serialize_preserving_root(
+                        styles_bytes, styles_root
+                    ),
                     summary_sheet_path: self._summary_worksheet_xml(
                         summary_data,
                         style_ids,
                     ),
-                    handover_sheet_path: self._handover_worksheet_xml(
-                        summary_data.handover_rows,
+                    fittings_sheet_path: self._layer_worksheet_xml(
+                        fittings_layer,
                         style_ids,
                     ),
+                    pipe_sheet_path: self._layer_worksheet_xml(
+                        pipe_layer,
+                        style_ids,
+                        length_field_name=NewLineLayerFields.length.field_name,
+                    ),
+                    handover_sheet_path: self._update_handover_worksheet(
+                        source.read(handover_sheet_path),
+                        summary_data.handover_rows,
+                        style_ids,
+                        start_row=handover_start_row,
+                    ),
                 }
-
-                for path in sheet_paths.values():
-                    if path in {summary_sheet_path, handover_sheet_path}:
-                        continue
-                    sheet_root = (
-                        pipe_sheet_root
-                        if path == pipe_sheet_path
-                        else ET.fromstring(source.read(path))  # noqa: S314
-                    )
-                    self._hide_grid_lines(sheet_root)
-                    replacements[path] = self._xml_bytes(sheet_root, _MAIN_NS)
-
-                for path in additions:
-                    additions[path] = replacements.pop(path)
 
                 with tempfile.NamedTemporaryFile(
                     dir=output_path.parent,
                     prefix=f"{output_path.stem}_",
-                    suffix=".xlsx",
+                    suffix=".xlsm",
                     delete=False,
                 ) as temp_file:
                     temp_path = Path(temp_file.name)
@@ -839,19 +824,17 @@ class ExcelExporter:
                 ) as destination:
                     destination.comment = source.comment
                     for item in source.infolist():
+                        if item.filename == "xl/calcChain.xml":
+                            continue
                         data = replacements.pop(item.filename, None)
                         if data is None:
                             data = source.read(item.filename)
                         destination.writestr(item, data)
-                    for name, data in additions.items():
-                        destination.writestr(
-                            name, data, compress_type=zipfile.ZIP_DEFLATED
-                        )
 
             temp_path.replace(output_path)
             temp_path = None
         except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile) as error:
-            raise_runtime_error(f"Could not format Excel workbook: {error}")
+            raise_runtime_error(f"Could not write Excel workbook: {error}")
         finally:
             if temp_path is not None and temp_path.exists():
                 temp_path.unlink()
@@ -882,95 +865,96 @@ class ExcelExporter:
         return paths
 
     @staticmethod
-    def _add_summary_sheet(
-        sheets_element: ET.Element,
-        relationships_root: ET.Element,
-        content_types_root: ET.Element,
-        sheet_paths: dict[str, str],
-        sheet_name: str,
-    ) -> tuple[ET.Element, str]:
-        """Register a new summary worksheet as the workbook's first sheet."""
-        sheet_numbers = [
-            int(match.group(1))
-            for path in sheet_paths.values()
-            if (match := re.fullmatch(r"xl/worksheets/sheet(\d+)\.xml", path))
-        ]
-        sheet_number: int = max(sheet_numbers, default=0) + 1
-        sheet_path: str = f"xl/worksheets/sheet{sheet_number}.xml"
+    def _column_letter(index: int) -> str:
+        """Convert a 1-based column index to an Excel column letter."""
+        letters: list[str] = []
+        while index > 0:
+            index, remainder = divmod(index - 1, 26)
+            letters.append(chr(ord("A") + remainder))
+        return "".join(reversed(letters))
 
-        relationship_ids = [
-            int(match.group(1))
-            for relation in relationships_root.findall(
-                ExcelExporter._tag(_PACKAGE_REL_NS, "Relationship")
-            )
-            if (match := re.fullmatch(r"rId(\d+)", relation.get("Id", "")))
-        ]
-        relationship_id: str = f"rId{max(relationship_ids, default=0) + 1}"
+    @classmethod
+    def _layer_worksheet_xml(
+        cls,
+        layer: QgsVectorLayer,
+        style_ids: _StyleIds,
+        length_field_name: str | None = None,
+    ) -> bytes:
+        """Build an OOXML worksheet from a QGIS vector layer's attributes."""
+        fields = layer.fields()
+        field_names = [field.name() for field in fields]
+        col_letters = [cls._column_letter(i) for i in range(1, len(field_names) + 1)]
+        features = list(layer.getFeatures())
+
+        last_col = col_letters[-1] if col_letters else "A"
+        last_row = 1 + len(features)
+
+        root = ET.Element(cls._tag(_MAIN_NS, "worksheet"))
         ET.SubElement(
-            relationships_root,
-            ExcelExporter._tag(_PACKAGE_REL_NS, "Relationship"),
-            {
-                "Id": relationship_id,
-                "Type": f"{_DOCUMENT_REL_NS}/worksheet",
-                "Target": f"worksheets/sheet{sheet_number}.xml",
-            },
+            root,
+            cls._tag(_MAIN_NS, "dimension"),
+            {"ref": f"A1:{last_col}{last_row}"},
+        )
+        views = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetViews"))
+        ET.SubElement(
+            views,
+            cls._tag(_MAIN_NS, "sheetView"),
+            {"workbookViewId": "0", "showGridLines": "0"},
+        )
+        ET.SubElement(
+            root,
+            cls._tag(_MAIN_NS, "sheetFormatPr"),
+            {"defaultRowHeight": "15"},
+        )
+        sheet_data = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetData"))
+
+        header_row = ET.SubElement(sheet_data, cls._tag(_MAIN_NS, "row"), {"r": "1"})
+        for col_letter, field_name in zip(col_letters, field_names, strict=True):
+            cls._add_text_cell(header_row, f"{col_letter}1", field_name, style_ids.bold)
+
+        length_col_index = (
+            field_names.index(length_field_name)
+            if length_field_name is not None and length_field_name in field_names
+            else None
         )
 
-        sheet_ids = [int(sheet.get("sheetId", "0")) for sheet in sheets_element]
-        sheet = ET.Element(
-            ExcelExporter._tag(_MAIN_NS, "sheet"),
+        for row_number, feature in enumerate(features, start=2):
+            row = ET.SubElement(
+                sheet_data, cls._tag(_MAIN_NS, "row"), {"r": str(row_number)}
+            )
+            attributes = feature.attributes()
+            for col_idx, col_letter in enumerate(col_letters):
+                value = attributes[col_idx] if col_idx < len(attributes) else None
+                if value is None or QgsVariantUtils.isNull(value):
+                    continue
+                cell_ref = f"{col_letter}{row_number}"
+                if isinstance(value, bool):
+                    cls._add_text_cell(row, cell_ref, str(value))
+                elif isinstance(value, (int, float)):
+                    if isinstance(value, float) and (
+                        math.isnan(value) or math.isinf(value)
+                    ):
+                        continue
+                    cell_style = (
+                        style_ids.length if col_idx == length_col_index else None
+                    )
+                    cls._add_number_cell(row, cell_ref, value, cell_style)
+                else:
+                    cls._add_text_cell(row, cell_ref, str(value))
+
+        ET.SubElement(
+            root,
+            cls._tag(_MAIN_NS, "pageMargins"),
             {
-                "name": sheet_name,
-                "sheetId": str(max(sheet_ids, default=0) + 1),
-                "state": "visible",
-                f"{{{_DOCUMENT_REL_NS}}}id": relationship_id,
+                "left": "0.7",
+                "right": "0.7",
+                "top": "0.75",
+                "bottom": "0.75",
+                "header": "0.3",
+                "footer": "0.3",
             },
         )
-        sheets_element.insert(0, sheet)
-        sheet_paths[relationship_id] = sheet_path
-
-        part_name = f"/{sheet_path}"
-        if not any(
-            item.get("PartName") == part_name
-            for item in content_types_root.findall(
-                ExcelExporter._tag(_CONTENT_TYPES_NS, "Override")
-            )
-        ):
-            ET.SubElement(
-                content_types_root,
-                ExcelExporter._tag(_CONTENT_TYPES_NS, "Override"),
-                {
-                    "PartName": part_name,
-                    "ContentType": (
-                        "application/vnd.openxmlformats-officedocument."
-                        "spreadsheetml.worksheet+xml"
-                    ),
-                },
-            )
-        return sheet, sheet_path
-
-    @staticmethod
-    def _read_shared_strings(source: zipfile.ZipFile) -> list[str]:
-        """Load the workbook shared-string table."""
-        root = ET.fromstring(source.read("xl/sharedStrings.xml"))  # noqa: S314
-        return [
-            "".join(
-                text.text or "" for text in item.iter(ExcelExporter._tag(_MAIN_NS, "t"))
-            )
-            for item in root.findall(ExcelExporter._tag(_MAIN_NS, "si"))
-        ]
-
-    @staticmethod
-    def _cell_text(cell: ET.Element, shared_strings: list[str]) -> str | None:
-        """Read a shared-string or inline-string cell."""
-        value = cell.find(ExcelExporter._tag(_MAIN_NS, "v"))
-        if cell.get("t") == "s" and value is not None and value.text is not None:
-            return shared_strings[int(value.text)]
-        if cell.get("t") == "inlineStr":
-            return "".join(
-                text.text or "" for text in cell.iter(ExcelExporter._tag(_MAIN_NS, "t"))
-            )
-        return None
+        return cls._xml_bytes(root, _MAIN_NS)
 
     @staticmethod
     def _add_font_flag(font: ET.Element, flag: str) -> None:
@@ -1200,90 +1184,6 @@ class ExcelExporter:
             bold_amount=bold_amount_style,
         )
 
-    @staticmethod
-    def _find_length_column(
-        sheet_data: ET.Element,
-        length_field_name: str,
-        shared_strings: list[str],
-    ) -> str:
-        """Scan the header row and return the column letter for the length field."""
-        header_row = next((row for row in sheet_data if row.get("r") == "1"), None)
-        if header_row is None:
-            raise_runtime_error("The Excel pipe-run sheet has no header row.")
-        for cell in header_row.findall(ExcelExporter._tag(_MAIN_NS, "c")):
-            if ExcelExporter._cell_text(cell, shared_strings) == length_field_name:
-                match = re.match(r"[A-Z]+", cell.get("r", ""))
-                if match is not None:
-                    return match.group(0)
-        raise_runtime_error(
-            f"Could not find the '{length_field_name}' column in the pipe-run sheet."
-        )
-        # pyrefly: ignore[unreachable]
-        return ""
-
-    @staticmethod
-    def _apply_pipe_length_format(
-        worksheet: ET.Element,
-        shared_strings: list[str],
-        length_field_name: str,
-        style_id: int,
-    ) -> None:
-        """Apply the metre number format to numeric route-length cells."""
-        sheet_data = worksheet.find(ExcelExporter._tag(_MAIN_NS, "sheetData"))
-        if sheet_data is None:
-            raise_runtime_error("The Excel pipe-run sheet has no cell data.")
-
-        length_column = ExcelExporter._find_length_column(
-            sheet_data, length_field_name, shared_strings
-        )
-
-        for row in sheet_data:
-            if row.get("r") == "1":
-                continue
-            for cell in row.findall(ExcelExporter._tag(_MAIN_NS, "c")):
-                cell_column = re.match(r"[A-Z]+", cell.get("r", ""))
-                if cell_column is None or cell_column.group(0) != length_column:
-                    continue
-                if cell.get("t") in {"s", "inlineStr", "str"}:
-                    continue
-                if cell.find(ExcelExporter._tag(_MAIN_NS, "v")) is not None:
-                    cell.set("s", str(style_id))
-
-    @classmethod
-    def _hide_grid_lines(cls, worksheet: ET.Element) -> None:
-        """Ensure the worksheet view hides grid lines."""
-        views = worksheet.find(cls._tag(_MAIN_NS, "sheetViews"))
-        if views is None:
-            worksheet_element_order = (
-                "sheetPr",
-                "dimension",
-                "sheetViews",
-                "sheetFormatPr",
-                "cols",
-                "sheetData",
-            )
-            insertion_index = next(
-                (
-                    index
-                    for index, element in enumerate(worksheet)
-                    if element.tag.rsplit("}", 1)[-1] in worksheet_element_order
-                    and worksheet_element_order.index(element.tag.rsplit("}", 1)[-1])
-                    > worksheet_element_order.index("sheetViews")
-                ),
-                len(worksheet),
-            )
-            views = ET.Element(cls._tag(_MAIN_NS, "sheetViews"))
-            worksheet.insert(insertion_index, views)
-
-        view = views.find(cls._tag(_MAIN_NS, "sheetView"))
-        if view is None:
-            view = ET.SubElement(
-                views,
-                cls._tag(_MAIN_NS, "sheetView"),
-                {"workbookViewId": "0"},
-            )
-        view.set("showGridLines", "0")
-
     @classmethod
     def _summary_worksheet_xml(
         cls,
@@ -1413,13 +1313,109 @@ class ExcelExporter:
         return cls._xml_bytes(root, _MAIN_NS)
 
     @classmethod
+    def _populate_handover_rows(
+        cls,
+        sheet_data: ET.Element,
+        handover_rows: tuple[_HandoverRow | None, ...],
+        style_ids: _StyleIds,
+        start_row: int = 9,
+    ) -> None:
+        """Append handover data rows into a worksheet's sheetData element."""
+        consumer_rows: dict[str, set[int]] = defaultdict(set)
+        for row_number, item in enumerate(handover_rows, start=start_row):
+            if item is not None and item.consumer is not None:
+                for building in item.connected_buildings:
+                    consumer_rows[building].add(row_number)
+
+        for index, item in enumerate(handover_rows, start=start_row):
+            row = ET.SubElement(
+                sheet_data,
+                cls._tag(_MAIN_NS, "row"),
+                {"r": str(index)},
+            )
+            if item is not None:
+                cls._add_text_cell(row, f"B{index}", item.designation)
+                if item.consumer is not None:
+                    cls._add_text_cell(row, f"C{index}", item.consumer)
+                cls._add_number_cell(row, f"D{index}", item.length, style_ids.length)
+                if item.consumer is not None and item.heat_load is not None:
+                    cls._add_number_cell(
+                        row, f"E{index}", item.heat_load, style_ids.heat_load
+                    )
+                cls._add_load_total_cells(row, index, item, consumer_rows, style_ids)
+                if item.consumer is not None:
+                    cls._add_number_cell(row, f"I{index}", 1, style_ids.amount)
+                cls._add_formula_cell(
+                    row,
+                    f"J{index}",
+                    cls._sum_formula(item.connected_buildings, consumer_rows, "I"),
+                    style_ids.amount,
+                )
+                cls._add_formula_cell(
+                    row,
+                    f"K{index}",
+                    cls._selection_formula(item.connected_buildings, consumer_rows),
+                    cell_metadata_id=1,
+                )
+                cls._add_pipe_resistance_cells(row, index, item, style_ids.amount)
+                cls._add_original_diameter_cell(
+                    row, f"AJ{index}", item.original_diameter
+                )
+
+    @classmethod
+    def _update_handover_worksheet(
+        cls,
+        worksheet_bytes: bytes,
+        handover_rows: tuple[_HandoverRow | None, ...],
+        style_ids: _StyleIds,
+        start_row: int,
+    ) -> bytes:
+        """Write handover rows into an existing template worksheet below the anchor."""
+        worksheet_text = worksheet_bytes.decode("utf-8")
+        sheet_data_open = re.search(r"<sheetData\b[^>]*>", worksheet_text)
+        sheet_data_close = worksheet_text.find("</sheetData>")
+        if sheet_data_open is None or sheet_data_close == -1:
+            raise_runtime_error("The Excel handover sheet has no cell data.")
+
+        body_start = sheet_data_open.end()
+        body_text = worksheet_text[body_start:sheet_data_close]
+
+        cut_offset = len(body_text)
+        for row_match in re.finditer(r'<row\b[^>]*\br="(\d+)"', body_text):
+            if int(row_match.group(1)) >= start_row:
+                cut_offset = row_match.start()
+                break
+        kept_rows_text = body_text[:cut_offset]
+
+        temp_sheet_data = ET.Element(cls._tag(_MAIN_NS, "sheetData"))
+        cls._populate_handover_rows(temp_sheet_data, handover_rows, style_ids, start_row)
+        ET.register_namespace("", _MAIN_NS)
+        serialized_sheet_data = ET.tostring(temp_sheet_data, encoding="unicode")
+        inner_start = serialized_sheet_data.find(">") + 1
+        inner_end = serialized_sheet_data.rfind("</sheetData>")
+        new_rows_text = (
+            serialized_sheet_data[inner_start:inner_end]
+            if inner_end > inner_start
+            else ""
+        )
+
+        updated_text = (
+            worksheet_text[:body_start]
+            + kept_rows_text
+            + new_rows_text
+            + worksheet_text[sheet_data_close:]
+        )
+        return updated_text.encode("utf-8")
+
+    @classmethod
     def _handover_worksheet_xml(
         cls,
         handover_rows: tuple[_HandoverRow | None, ...],
         style_ids: _StyleIds,
+        start_row: int = 9,
     ) -> bytes:
         """Create the handover worksheet."""
-        hr = 8  # Header row for the handover table
+        hr = start_row - 1  # Header row for the handover table
         last_row: int = hr + len(handover_rows)
         root = ET.Element(cls._tag(_MAIN_NS, "worksheet"))
         ET.SubElement(
@@ -1478,45 +1474,7 @@ class ExcelExporter:
         cls._add_text_cell(head, f"R{hr}", "Armatur Typ", style_ids.header_right)
         cls._add_text_cell(head, f"AJ{hr}", "Alt. Rohrdim", style_ids.header_right)
 
-        consumer_rows: dict[str, set[int]] = defaultdict(set)
-        for row_number, item in enumerate(handover_rows, start=9):
-            if item is not None and item.consumer is not None:
-                for building in item.connected_buildings:
-                    consumer_rows[building].add(row_number)
-
-        for index, item in enumerate(handover_rows, start=9):
-            row = ET.SubElement(
-                sheet_data,
-                cls._tag(_MAIN_NS, "row"),
-                {"r": str(index)},
-            )
-            if item is not None:
-                cls._add_text_cell(row, f"B{index}", item.designation)
-                if item.consumer is not None:
-                    cls._add_text_cell(row, f"C{index}", item.consumer)
-                cls._add_number_cell(row, f"D{index}", item.length, style_ids.length)
-                if item.consumer is not None and item.heat_load is not None:
-                    cls._add_number_cell(
-                        row, f"E{index}", item.heat_load, style_ids.heat_load
-                    )
-                cls._add_load_total_cells(row, index, item, consumer_rows, style_ids)
-                if item.consumer is not None:
-                    cls._add_number_cell(row, f"I{index}", 1, style_ids.amount)
-                cls._add_formula_cell(
-                    row,
-                    f"J{index}",
-                    cls._sum_formula(item.connected_buildings, consumer_rows, "I"),
-                    style_ids.amount,
-                )
-                cls._add_formula_cell(
-                    row,
-                    f"K{index}",
-                    cls._selection_formula(item.connected_buildings, consumer_rows),
-                )
-                cls._add_pipe_resistance_cells(row, index, item, style_ids.amount)
-                cls._add_original_diameter_cell(
-                    row, f"AJ{index}", item.original_diameter
-                )
+        cls._populate_handover_rows(sheet_data, handover_rows, style_ids, start_row)
 
         ET.SubElement(
             root,
@@ -1592,14 +1550,23 @@ class ExcelExporter:
         reference: str,
         formula: str | None,
         style_id: int | None = None,
+        cell_metadata_id: int | None = None,
     ) -> None:
         if formula is None:
             return
         attributes = {"r": reference}
         if style_id is not None:
             attributes["s"] = str(style_id)
+        if cell_metadata_id is not None:
+            attributes["cm"] = str(cell_metadata_id)
         cell = ET.SubElement(row, ExcelExporter._tag(_MAIN_NS, "c"), attributes)
-        formula_element = ET.SubElement(cell, ExcelExporter._tag(_MAIN_NS, "f"))
+        formula_attributes: dict[str, str] = {}
+        if cell_metadata_id is not None:
+            formula_attributes["t"] = "array"
+            formula_attributes["ref"] = reference
+        formula_element = ET.SubElement(
+            cell, ExcelExporter._tag(_MAIN_NS, "f"), formula_attributes
+        )
         formula_element.text = formula
 
     @classmethod
@@ -1674,41 +1641,34 @@ class ExcelExporter:
     def _xml_bytes(root: ET.Element, default_namespace: str) -> bytes:
         ET.register_namespace("", default_namespace)
         ET.register_namespace("r", _DOCUMENT_REL_NS)
-        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
-
-    def _write_to_plugin_output_file(
-        self, layer: QgsVectorLayer, output_path: Path, sheet_name: str
-    ) -> None:
-        """Write a vector layer to an Excel file using QgsVectorFileWriter.
-
-        Args:
-            layer: The layer to write.
-            output_path: The path to the output file.
-            sheet_name: The name of the sheet in the Excel file.
-        """
-
-        log_debug(f"Exporting Excel sheet '{sheet_name}'...")
-        options = QgsVectorFileWriter.SaveVectorOptions()
-        options.driverName = "XLSX"
-        options.datasourceOptions = ["GEOMETRY=NO"]
-        options.layerName = sheet_name
-
-        if output_path.exists():
-            options.actionOnExistingFile = (
-                QgsVectorFileWriter.ActionOnExistingFile.CreateOrOverwriteLayer
-            )
-        else:
-            options.actionOnExistingFile = (
-                QgsVectorFileWriter.ActionOnExistingFile.CreateOrOverwriteFile
-            )
-
-        write_layer: tuple = QgsVectorFileWriter.writeAsVectorFormatV3(
-            layer, str(output_path), QgsCoordinateTransformContext(), options
+        ET.register_namespace(
+            "mc", "http://schemas.openxmlformats.org/markup-compatibility/2006"
         )
-
-        if write_layer[0] == QgsVectorFileWriter.WriterError.NoError:
-            log_debug(f"Excel file saved to \n{output_path}", lvl.Success)
-        else:
-            raise_runtime_error(
-                f"Could not write to file \n{output_path}\n({write_layer[1]})"
-            )
+        ET.register_namespace(
+            "xdr", "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+        )
+        ET.register_namespace(
+            "x14", "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+        )
+        ET.register_namespace(
+            "x14ac", "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"
+        )
+        ET.register_namespace(
+            "x15", "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+        )
+        ET.register_namespace(
+            "xr", "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
+        )
+        ET.register_namespace(
+            "xr2", "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2"
+        )
+        ET.register_namespace(
+            "xr3", "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3"
+        )
+        ET.register_namespace(
+            "xr6", "http://schemas.microsoft.com/office/spreadsheetml/2016/revision6"
+        )
+        ET.register_namespace(
+            "xr10", "http://schemas.microsoft.com/office/spreadsheetml/2016/revision10"
+        )
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
