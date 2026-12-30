@@ -57,6 +57,8 @@ class NetworkNumberer:
         # Build spatial index locally for pipe lookups
         self.pipe_index = QgsSpatialIndex(pipe_layer.getFeatures())
 
+        self.heating_plant_fid: int | None = None
+
     def run(self) -> None:
         """Orchestrate the network numbering process.
 
@@ -76,6 +78,7 @@ class NetworkNumberer:
 
         # 2. Orient the network by depth, starting from a root node.
         heating_plant_fid: int | None = self._determine_heating_plant_feature_id()
+        self.heating_plant_fid = heating_plant_fid
         heating_plant_root: Node | None = None
         if heating_plant_fid is not None:
             heating_plant_feat: QgsFeature = self.point_layer.getFeature(
@@ -118,6 +121,7 @@ class NetworkNumberer:
 
         # 5. Apply the calculated branch and designation numbering to the layers.
         self._apply_numbering(branches, node_hcs, main_graph.adjacency)
+        self._assign_heating_plant_conn_pipe(heating_plant_fid)
         self._populate_connected_pipe_designations()
         self._assign_heating_plant(heating_plant_fid)
 
@@ -238,6 +242,62 @@ class NetworkNumberer:
             }
         )
         log_debug(f"Assigned feature {feature_id} as heating plant (HZ).")
+
+    def _assign_heating_plant_conn_pipe(
+        self,
+        heating_plant_fid: int | None,
+        designation: str = "a01-999",
+        branch: str = "01",
+    ) -> None:
+        """Set the designation of the connecting pipe attached to the heating plant."""
+        if heating_plant_fid is None:
+            return
+
+        hc_feat: QgsFeature = self.point_layer.getFeature(heating_plant_fid)
+        if not hc_feat.isValid():
+            return
+
+        geometry = hc_feat.geometry()
+        if not geometry or geometry.isNull() or geometry.isEmpty():
+            return
+
+        hp_point = QgsPointXY(geometry.asPoint())
+        pipes = self._get_pipes_at_point(hp_point)
+
+        pipe_fields = self.pipe_layer.fields()
+        idx_type = pipe_fields.lookupField(NewLineLayerFields.type.field_name)
+        idx_desig = pipe_fields.lookupField(NewLineLayerFields.designation.field_name)
+        idx_branch = pipe_fields.lookupField(NewLineLayerFields.branch.field_name)
+        if -1 in (idx_type, idx_desig, idx_branch):
+            log_debug(
+                """Could not assign heating plant pipe designation: 
+                required fields missing.""",
+                level=lvl.Warning,
+            )
+            return
+
+        conn_type = PipeType.CONN.translated
+        conn_pipes = [p for p in pipes if p.attribute(idx_type) == conn_type]
+        if not conn_pipes:
+            log_debug(
+                f"No connecting pipe found at heating plant {heating_plant_fid}.",
+                level=lvl.Warning,
+            )
+            return
+
+        if not self.pipe_layer.isEditable() and not self.pipe_layer.startEditing():
+            raise_runtime_error(
+                "Failed to start editing the pipe layer for heating plant pipe."
+            )
+
+        for pipe in conn_pipes:
+            self.pipe_layer.changeAttributeValue(pipe.id(), idx_desig, designation)
+            self.pipe_layer.changeAttributeValue(pipe.id(), idx_branch, branch)
+
+        if not self.pipe_layer.commitChanges():
+            raise_runtime_error(
+                "Failed to commit heating plant connecting pipe designation."
+            )
 
     def _build_main_pipe_graph(self) -> MainPipeGraph:
         """Build a graph representation of the main pipe network.
@@ -405,6 +465,7 @@ class NetworkNumberer:
             context: The traversal context.
         """
         curr_node: Node = start_node
+        is_first_step = True
         while True:
             candidates: list[NetworkEdge] = self._get_sorted_candidates(
                 curr_node, context
@@ -412,6 +473,16 @@ class NetworkNumberer:
 
             if not candidates:
                 break
+
+            """Gabelung nach dem Startknoten: aktuellen Strang beenden und
+            alle unbesuchten Kandidaten als eigene Folge-Stränge einreihen."""
+            is_fork_node = len(context.adj.get(curr_node, [])) >= Numbers.min_fork
+            if not is_first_step and is_fork_node:
+                for edge in candidates:
+                    context.branch_queue.append(BranchStart(curr_node, edge.pipe_id))
+                break
+
+            is_first_step = False
 
             best_edge: NetworkEdge = candidates[0]
             current_branch.append(best_edge)
@@ -512,6 +583,7 @@ class NetworkNumberer:
 
         self.pipe_layer.startEditing()
         self.point_layer.startEditing()
+        assigned_hcs: set[int] = set()
 
         for index, (start_node, branch_pipes) in enumerate(branches, 1):
             branch_id: str = f"{index:02d}"
@@ -524,14 +596,14 @@ class NetworkNumberer:
                 curr_node = edge.neighbor
 
             counter = 1
+            hc_counter = 1
 
             # Iterate in reverse to start numbering from the tip
             for edge, node_start, node_end in reversed(annotated_edges):
                 degree_start = len(adjacency_map.get(node_start, []))
                 degree_end = len(adjacency_map.get(node_end, []))
                 is_fork = (
-                    degree_start > Numbers.min_intersec
-                    or degree_end > Numbers.min_intersec
+                    degree_start >= Numbers.min_fork or degree_end >= Numbers.min_fork
                 )
 
                 self.pipe_layer.changeAttributeValue(
@@ -541,18 +613,27 @@ class NetworkNumberer:
                 pipe_designation = ""
 
                 # Check for HCs at the end of the segment (v)
-                if hcs := node_hcs.get(node_end, []):
+                hcs = [
+                    hc_fid
+                    for hc_fid in node_hcs.get(node_end, [])
+                    if hc_fid not in assigned_hcs
+                ]
+                if hcs:
                     hcs.sort(key=self._get_conn_pipe_length, reverse=True)
 
                     for hc_fid in hcs:
-                        num_str: str = f"{branch_id}-{counter:03d}"
+                        assigned_hcs.add(hc_fid)
+                        hc_num_str: str = f"{branch_id}-{hc_counter:03d}"
                         self.point_layer.changeAttributeValue(
-                            hc_fid, idx_desig_pt, f"H{num_str}"
+                            hc_fid, idx_desig_pt, f"H{hc_num_str}"
                         )
-                        self._update_conn_pipe_name(hc_fid, f"a{num_str}", branch_id)
+                        self._update_conn_pipe_name(hc_fid, f"a{hc_num_str}", branch_id)
+                        hc_counter += 1
 
+                        num_str: str = f"{branch_id}-{counter:03d}"
                         pipe_designation = f"v{num_str}"
-                        counter += 1
+
+                    counter += 1
                 else:
                     num_str = f"{branch_id}-{counter:03d}"
                     pipe_designation = f"g{num_str}"
@@ -575,16 +656,23 @@ class NetworkNumberer:
 
             # The root node has no upstream pipe, so its HCs are not visited as
             # the end node of an edge. Assign them to the first branch instead.
-            if index == 1 and (hcs := node_hcs.get(start_node, [])):
-                hcs.sort(key=self._get_conn_pipe_length, reverse=True)
+            if index == 1:
+                root_hcs = [
+                    hc_fid
+                    for hc_fid in node_hcs.get(start_node, [])
+                    if hc_fid not in assigned_hcs and hc_fid != self.heating_plant_fid
+                ]
+                if root_hcs:
+                    root_hcs.sort(key=self._get_conn_pipe_length, reverse=True)
 
-                for hc_fid in hcs:
-                    num_str = f"{branch_id}-{counter:03d}"
-                    self.point_layer.changeAttributeValue(
-                        hc_fid, idx_desig_pt, f"H{num_str}"
-                    )
-                    self._update_conn_pipe_name(hc_fid, f"a{num_str}", branch_id)
-                    counter += 1
+                    for hc_fid in root_hcs:
+                        assigned_hcs.add(hc_fid)
+                        hc_num_str = f"{branch_id}-{hc_counter:03d}"
+                        self.point_layer.changeAttributeValue(
+                            hc_fid, idx_desig_pt, f"H{hc_num_str}"
+                        )
+                        self._update_conn_pipe_name(hc_fid, f"a{hc_num_str}", branch_id)
+                        hc_counter += 1
 
         self.pipe_layer.commitChanges()
         self.point_layer.commitChanges()
@@ -609,6 +697,9 @@ class NetworkNumberer:
         designation_idx: int = self.pipe_layer.fields().lookupField(
             NewLineLayerFields.designation.field_name
         )
+        pipe_type_idx: int = self.pipe_layer.fields().lookupField(
+            NewLineLayerFields.type.field_name
+        )
         pipe_dim_idx: int = self.pipe_layer.fields().lookupField(
             NewLineLayerFields.dim.field_name
         )
@@ -625,6 +716,7 @@ class NetworkNumberer:
             or point_dim_idx == -1
             or point_designation_idx == -1
             or designation_idx == -1
+            or pipe_type_idx == -1
             or pipe_dim_idx == -1
             or org_id_idx == -1
             or notes_idx == -1
@@ -645,8 +737,11 @@ class NetworkNumberer:
                 "Failed to start editing the point layer "
                 "for connected-pipe designations."
             )
-
+        conn_pipe_type = PipeType.CONN.translated
         bend_counts: dict[str, int] = {}
+        pipe_type_idx = self.pipe_layer.fields().lookupField(
+            NewLineLayerFields.type.field_name
+        )
         for point_feature in self.point_layer.getFeatures():
             geometry: QgsGeometry = point_feature.geometry()
             if not geometry or geometry.isNull() or geometry.isEmpty():
@@ -707,20 +802,64 @@ class NetworkNumberer:
             prefix = fitting_prefixes.get(fitting_type)
             if prefix:
                 numbered_designations: list[tuple[int, int, str]] = []
-                for designation in designations:
-                    branch, separator, number = designation[1:].partition("-")
+                branches_at_point: set[int] = set()
+
+                for pipe in connected_pipes:
+                    designation = pipe.attribute(designation_idx)
+                    if not designation:
+                        continue
+                    designation_str = str(designation)
+                    branch, separator, number = designation_str[1:].partition("-")
                     if separator and branch.isdecimal() and number.isdecimal():
+                        branch_int = int(branch)
                         numbered_designations.append(
-                            (int(branch), int(number), designation[1:])
+                            (branch_int, int(number), designation_str[1:])
                         )
+                        if (
+                            pipe_type_idx == -1
+                            or pipe.attribute(pipe_type_idx) != conn_pipe_type
+                        ):
+                            branches_at_point.add(branch_int)
 
                 if numbered_designations:
                     lowest_designation = min(numbered_designations)[2]
-                    fitting_designation = f"{prefix}{lowest_designation}"
-                    if fitting_type == FittingType.BEND.translated:
-                        bend_number = bend_counts.get(lowest_designation, 0) + 1
-                        bend_counts[lowest_designation] = bend_number
-                        fitting_designation += f"-{bend_number:02d}"
+                    is_branch_fork = (
+                        fitting_type == FittingType.T_PIECE.translated
+                        and len(branches_at_point) > 1
+                    )
+
+                    if is_branch_fork:
+                        branch_chain = "-".join(
+                            f"{b:02d}" for b in sorted(branches_at_point)
+                        )
+                        fitting_designation = f"{prefix}{branch_chain}"
+                    elif fitting_type == FittingType.T_PIECE.translated:
+                        conn_codes = sorted(
+                            {
+                                desig[1:]
+                                for pipe in pipes_at_point
+                                if pipe_type_idx != -1
+                                and pipe.attribute(pipe_type_idx) == conn_pipe_type
+                                and (
+                                    desig := str(
+                                        pipe.attribute(designation_idx) or ""
+                                    ).strip()
+                                ).startswith("a")
+                                and desig != "a01-999"
+                            }
+                        )
+                        fitting_designation = (
+                            f"T{conn_codes[0]}"
+                            if conn_codes
+                            else f"{prefix}{lowest_designation}"
+                        )
+                    else:
+                        fitting_designation = f"{prefix}{lowest_designation}"
+                        if fitting_type == FittingType.BEND.translated:
+                            bend_number = bend_counts.get(lowest_designation, 0) + 1
+                            bend_counts[lowest_designation] = bend_number
+                            fitting_designation += f"-{bend_number:02d}"
+
                     self.point_layer.changeAttributeValue(
                         point_feature.id(),
                         point_designation_idx,

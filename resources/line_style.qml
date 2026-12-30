@@ -46,7 +46,7 @@
               <Option name="properties" type="Map">
                 <Option name="outlineColor" type="Map">
                   <Option value="true" name="active" type="bool"/>
-                  <Option value="with_variable(&#xd;&#xa;      'n_straenge',&#xd;&#xa;      max(1, array_length(array_distinct(array_agg(coalesce(to_string(&quot;Strang&quot;), ''))))),&#xd;&#xa;      with_variable(&#xd;&#xa;        'idx_strang',&#xd;&#xa;        array_sum(&#xd;&#xa;          array_foreach(&#xd;&#xa;            generate_series(1, length(coalesce(to_string(&quot;Strang&quot;), ''))),&#xd;&#xa;            ascii(substr(coalesce(to_string(&quot;Strang&quot;), ''), @element, 1)) * (@element * 13 + 7)&#xd;&#xa;          )&#xd;&#xa;        ),&#xd;&#xa;        color_hsv(&#xd;&#xa;          round((@idx_strang % @n_straenge) * (360.0 / @n_straenge)) % 360,&#xd;&#xa;          85,&#xd;&#xa;          90&#xd;&#xa;        )&#xd;&#xa;      )&#xd;&#xa;    )" name="expression" type="QString"/>
+                  <Option value="with_variable(&#xd;&#xa;  'n',&#xd;&#xa;  coalesce(to_int(&quot;Strang&quot;), 0),&#xd;&#xa;  color_hsv(&#xd;&#xa;    round((@n * 137.508)) % 360,&#xd;&#xa;    85,&#xd;&#xa;    90&#xd;&#xa;  )&#xd;&#xa;)" name="expression" type="QString"/>
                   <Option value="3" name="type" type="int"/>
                 </Option>
                 <Option name="outlineWidth" type="Map">

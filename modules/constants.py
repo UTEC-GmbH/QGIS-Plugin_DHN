@@ -284,6 +284,7 @@ class Names:
     sel_layer_field_load: tuple[str, ...] = (
         "p_max_load_kW",
         "p_load",
+        "Heizleistung",
     )
 
     @ClassProperty
@@ -313,6 +314,7 @@ class Numbers:
     min_points_multiline: int = 3  # Minimum number of points for a multiline.
 
     min_intersec: int = 2  # Minimum number of lines to consider an intersection.
+    min_fork: int = 3  # Minimum number of lines to consider a fork.
     intersec_t: int = 3  # Minimum number of lines to consider a T-intersection.
     min_angle_bend: int = 3  # Minimum angle to consider a bent line as 'Bogen'.
 
