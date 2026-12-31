@@ -335,15 +335,11 @@
     <fieldstyles/>
   </conditionalstyles>
   <storedexpressions/>
-  <mapTip enabled="1">&lt;p>&lt;b>[% "Typ" %]&lt;/b>&lt;/p>&#xd;&#xd;
-&#xd;&#xd;
-[%if("Bezeichnung" IS NOT NULL AND "Bezeichnung" &lt;> '', 'Bezeichnung: ' || "Bezeichnung" || '&lt;br>&lt;br>', '')%]&#xd;&#xd;
-[%if("Trassenlänge" IS NOT NULL AND "Trassenlänge" &lt;> '', 'Trassenlänge: ' || format_number("Trassenlänge",2) || ' m&lt;br>', '')%]&#xd;&#xd;
-[%if("Original Dimension" IS NOT NULL AND "Original Dimension" &lt;> '', 'Dimension: DN ' || format_number("Original Dimension") || '&lt;br>', '')%]&#xd;&#xd;
-[%if("Original Leistung" IS NOT NULL AND "Original Leistung" &lt;> '', 'Leistung: ' || format_number("Original Leistung", 1) || ' kW&lt;br>', '')%]&#xd;&#xd;
-&#xd;&#xd;
-&lt;br>&#xd;&#xd;
-&#xd;&#xd;
-[%if("Anmerkungen" IS NOT NULL AND "Anmerkungen" &lt;> '', '&lt;br>Anmerkungen: ' || "Anmerkungen", '')%]</mapTip>
-  <layerGeometryType>1</layerGeometryType>
+  <mapTip enabled="1">&lt;p&gt;&lt;b&gt;[% "Typ" %]&lt;/b&gt;&lt;/p&gt;
+[% if("Bezeichnung" IS NOT NULL AND "Bezeichnung" &lt;&gt; '', 'Bezeichnung: ' || "Bezeichnung" || '&lt;br&gt;', '') %]
+Strang: [% "Strang" %]&lt;br&gt;
+fid: [% "fid" %]&lt;br&gt;&lt;br&gt;
+[% if("Trassenlänge" IS NOT NULL AND "Trassenlänge" &lt;&gt; '', 'Trassenlänge: ' || format_number("Trassenlänge", 2) || ' m&lt;br&gt;', '') %]
+[% if("Original Dimension" IS NOT NULL AND "Original Dimension" &lt;&gt; '', 'Dimension: DN ' || format_number("Original Dimension") || '&lt;br&gt;', '') %]
+[% if("Original Leistung" IS NOT NULL AND "Original Leistung" &lt;&gt; '', 'Leistung: ' || format_number("Original Leistung", 1) || ' kW&lt;br&gt;', '') %]</mapTip>
 </qgis>

@@ -246,8 +246,8 @@ class NetworkNumberer:
     def _assign_heating_plant_conn_pipe(
         self,
         heating_plant_fid: int | None,
-        designation: str = "a01-999",
-        branch: str = "01",
+        designation: str = "a001-999",
+        branch: str = "001",
     ) -> None:
         """Set the designation of the connecting pipe attached to the heating plant."""
         if heating_plant_fid is None:
@@ -586,7 +586,7 @@ class NetworkNumberer:
         assigned_hcs: set[int] = set()
 
         for index, (start_node, branch_pipes) in enumerate(branches, 1):
-            branch_id: str = f"{index:02d}"
+            branch_id: str = f"{index:03d}"
 
             # Build list of (edge, u, v) to allow checking both nodes later
             annotated_edges: list[tuple[NetworkEdge, Node, Node]] = []
@@ -709,6 +709,7 @@ class NetworkNumberer:
         notes_idx: int = self.pipe_layer.fields().lookupField(
             NewLineLayerFields.notes.field_name
         )
+
         if (
             connected_fid_idx == -1
             or connected_idx == -1
@@ -737,12 +738,14 @@ class NetworkNumberer:
                 "Failed to start editing the point layer "
                 "for connected-pipe designations."
             )
+
         conn_pipe_type = PipeType.CONN.translated
-        bend_counts: dict[str, int] = {}
-        pipe_type_idx = self.pipe_layer.fields().lookupField(
-            NewLineLayerFields.type.field_name
-        )
-        for point_feature in self.point_layer.getFeatures():
+        fitting_counts: dict[tuple[str, str], int] = {}
+
+        for point_feature in sorted(
+            self.point_layer.getFeatures(),
+            key=lambda feature: feature.id(),
+        ):
             geometry: QgsGeometry = point_feature.geometry()
             if not geometry or geometry.isNull() or geometry.isEmpty():
                 continue
@@ -751,6 +754,7 @@ class NetworkNumberer:
             pipes_at_point: list[QgsFeature] = self._get_pipes_at_point(
                 QgsPointXY(geometry.asPoint())
             )
+
             if fitting_type == FittingType.BEND.translated:
                 connected_value = point_feature.attribute(connected_fid_idx)
                 connected_fids: set[str] = {
@@ -760,6 +764,7 @@ class NetworkNumberer:
                     )
                     if connected_fid.strip()
                 }
+
                 matching_pipes: list[QgsFeature] = [
                     pipe
                     for pipe in pipes_at_point
@@ -767,14 +772,17 @@ class NetworkNumberer:
                         self._get_pipe_original_ids(pipe, org_id_idx, notes_idx)
                     )
                 ]
+
                 bend_dim = point_feature.attribute(point_dim_idx)
                 same_dim_pipes: list[QgsFeature] = [
                     pipe
                     for pipe in matching_pipes
                     if bend_dim is not None and pipe.attribute(pipe_dim_idx) == bend_dim
                 ]
+
                 if same_dim_pipes:
                     matching_pipes = same_dim_pipes
+
                 connected_pipes: list[QgsFeature] = (
                     [
                         min(
@@ -795,11 +803,15 @@ class NetworkNumberer:
                     if (designation := pipe.attribute(designation_idx))
                 }
             )
+
             self.point_layer.changeAttributeValue(
-                point_feature.id(), connected_idx, Names.separator.join(designations)
+                point_feature.id(),
+                connected_idx,
+                Names.separator.join(designations),
             )
 
             prefix = fitting_prefixes.get(fitting_type)
+
             if prefix:
                 numbered_designations: list[tuple[int, int, str]] = []
                 branches_at_point: set[int] = set()
@@ -808,13 +820,17 @@ class NetworkNumberer:
                     designation = pipe.attribute(designation_idx)
                     if not designation:
                         continue
+
                     designation_str = str(designation)
                     branch, separator, number = designation_str[1:].partition("-")
+
                     if separator and branch.isdecimal() and number.isdecimal():
                         branch_int = int(branch)
+
                         numbered_designations.append(
-                            (branch_int, int(number), designation_str[1:])
+                            (branch_int, int(number), designation_str)
                         )
+
                         if (
                             pipe_type_idx == -1
                             or pipe.attribute(pipe_type_idx) != conn_pipe_type
@@ -823,6 +839,7 @@ class NetworkNumberer:
 
                 if numbered_designations:
                     lowest_designation = min(numbered_designations)[2]
+
                     is_branch_fork = (
                         fitting_type == FittingType.T_PIECE.translated
                         and len(branches_at_point) > 1
@@ -830,9 +847,10 @@ class NetworkNumberer:
 
                     if is_branch_fork:
                         branch_chain = "-".join(
-                            f"{b:02d}" for b in sorted(branches_at_point)
+                            f"{b:03d}" for b in sorted(branches_at_point)
                         )
                         fitting_designation = f"{prefix}{branch_chain}"
+
                     elif fitting_type == FittingType.T_PIECE.translated:
                         conn_codes = sorted(
                             {
@@ -845,20 +863,30 @@ class NetworkNumberer:
                                         pipe.attribute(designation_idx) or ""
                                     ).strip()
                                 ).startswith("a")
-                                and desig != "a01-999"
+                                and desig != "a001-999"
                             }
                         )
+
                         fitting_designation = (
                             f"T{conn_codes[0]}"
                             if conn_codes
-                            else f"{prefix}{lowest_designation}"
+                            else f"{prefix}{lowest_designation[1:]}"
                         )
+
+                    elif fitting_type in (
+                        FittingType.BEND.translated,
+                        FittingType.REDUCER.translated,
+                    ):
+                        count_key = (prefix, lowest_designation)
+                        fitting_number = fitting_counts.get(count_key, 0) + 1
+                        fitting_counts[count_key] = fitting_number
+
+                        fitting_designation = (
+                            f"{prefix}{lowest_designation}-{fitting_number:02d}"
+                        )
+
                     else:
-                        fitting_designation = f"{prefix}{lowest_designation}"
-                        if fitting_type == FittingType.BEND.translated:
-                            bend_number = bend_counts.get(lowest_designation, 0) + 1
-                            bend_counts[lowest_designation] = bend_number
-                            fitting_designation += f"-{bend_number:02d}"
+                        fitting_designation = f"{prefix}{lowest_designation[1:]}"
 
                     self.point_layer.changeAttributeValue(
                         point_feature.id(),

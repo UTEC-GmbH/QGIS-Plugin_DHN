@@ -851,10 +851,14 @@
     </fieldstyles>
   </conditionalstyles>
   <storedexpressions/>
-  <mapTip enabled="1">&lt;p>&lt;b>Typ: [% "Typ" %]&lt;/b>&lt;/p>&#xd;&#xd;[%if("Bezeichnung" IS NOT NULL AND "Bezeichnung" &lt;> '', 'Bezeichnung: ' || "Bezeichnung" || '&lt;br>', '')%]&#xd;&#xd;
-[%if("Heizleistung" IS NOT NULL AND "Heizleistung" &lt;> '', 'Heizleistung: ' || format_number("Heizleistung", 1) || ' kW&lt;br>', '')%]&#xd;&#xd;
-[%if("WW-Leistung" IS NOT NULL AND "WW-Leistung" &lt;> '', 'WW-Leistung: ' || format_number("WW-Leistung",1) || ' kW&lt;br>', '')%]&#xd;&lt;br>&#xd;&#xd;
-fid: [% "fid" %]&lt;br>&#xd;verbundene Rohrleitungen (fid): [% "Verbundene Leitungen (fid)" %]&lt;br>&#xd;verbundene Rohrleitungen: [% "Verbundene Leitungen" %]&lt;br>&lt;br>&#xd;Dimension: DN[% "Dimension 1" %][%if("Dimension 2" IS NOT NULL,' / DN' || "Dimension 2",'') %]&lt;br>&#xd;&#xd;&#xd;&#xd;
-[%if("Typ" = 'Bogen', 'Winkel: ' || "Bogen-Winkel" || '°','')%]&#xd;[%if("Anmerkungen" IS NOT NULL AND "Anmerkungen" &lt;> '', '&lt;br>Anmerkungen: ' || "Anmerkungen", '')%]</mapTip>
-  <layerGeometryType>0</layerGeometryType>
+  <mapTip enabled="1">&lt;p&gt;&lt;b&gt;Typ: [% "Typ" %]&lt;/b&gt;&lt;/p&gt;
+[% if("Bezeichnung" IS NOT NULL AND "Bezeichnung" &lt;&gt; '', 'Bezeichnung: ' || "Bezeichnung" || '&lt;br&gt;', '') %]
+fid: [% "fid" %]&lt;br&gt;&lt;br&gt;
+[% if("Heizleistung" IS NOT NULL AND "Heizleistung" &lt;&gt; '', 'Heizleistung: ' || format_number("Heizleistung", 1) || ' kW&lt;br&gt;', '') %]
+[% if("WW-Leistung" IS NOT NULL AND "WW-Leistung" &lt;&gt; '', 'WW-Leistung: ' || format_number("WW-Leistung", 1) || ' kW&lt;br&gt;', '') %]
+&lt;br&gt;
+[% if("Verbundene Leitungen" IS NOT NULL, 'verbundene Rohrleitungen: ' || "Verbundene Leitungen" || '&lt;br&gt;', '') %]
+[% if("Dimension 1" IS NOT NULL, 'Dimension: DN' || "Dimension 1" || if("Dimension 2" IS NOT NULL, ' / DN' || "Dimension 2" || '&lt;br&gt;', '&lt;br&gt;'), '') %]
+[% if("Typ" = 'Bogen', 'Winkel: ' || "Bogen-Winkel" || '°&lt;br&gt;', '') %]
+[% if("Anmerkungen" IS NOT NULL AND "Anmerkungen" &lt;&gt; '', '&lt;br&gt;Anmerkungen: ' || "Anmerkungen", '') %]</mapTip>
 </qgis>

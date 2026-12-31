@@ -345,16 +345,16 @@ class NewPointLayerFields(Enum):
         QT_TRANSLATE_NOOP("cont_PointLayerFields", "Designation"),
         QMT_String,
     )
+    connected = (
+        QT_TRANSLATE_NOOP("cont_PointLayerFields", "Connected Pipes"),
+        QMT_String,
+    )
     dim_1 = (
         QT_TRANSLATE_NOOP("cont_PointLayerFields", "Diameter 1"),
         QMT_Int,
     )
     dim_2 = (
         QT_TRANSLATE_NOOP("cont_PointLayerFields", "Diameter 2"),
-        QMT_Int,
-    )
-    angle = (
-        QT_TRANSLATE_NOOP("cont_PointLayerFields", "Bend-Angle"),
         QMT_Int,
     )
     load_heat = (
@@ -365,12 +365,12 @@ class NewPointLayerFields(Enum):
         QT_TRANSLATE_NOOP("cont_PointLayerFields", "Load - Water"),
         QMT_Double,
     )
+    angle = (
+        QT_TRANSLATE_NOOP("cont_PointLayerFields", "Bend-Angle"),
+        QMT_Int,
+    )
     connected_fid = (
         QT_TRANSLATE_NOOP("cont_PointLayerFields", "Connected Pipes (fid)"),
-        QMT_String,
-    )
-    connected = (
-        QT_TRANSLATE_NOOP("cont_PointLayerFields", "Connected Pipes"),
         QMT_String,
     )
     notes = (
@@ -405,6 +405,22 @@ class NewLineLayerFields(Enum):
     This Enum is directly iterable.
     """
 
+    type = (
+        QT_TRANSLATE_NOOP("cont_LineLayerFields", "Type"),
+        QMT_String,
+    )
+    designation = (
+        QT_TRANSLATE_NOOP("cont_LineLayerFields", "Designation"),
+        QMT_String,
+    )
+    branch = (
+        QT_TRANSLATE_NOOP("cont_LineLayerFields", "Branch"),
+        QMT_String,
+    )
+    conn_buildings = (
+        QT_TRANSLATE_NOOP("cont_LineLayerFields", "Connected Buildings"),
+        QMT_String,
+    )
     org_id = (
         QT_TRANSLATE_NOOP("cont_LineLayerFields", "Original ID"),
         QMT_Int,
@@ -420,22 +436,6 @@ class NewLineLayerFields(Enum):
     length = (
         QT_TRANSLATE_NOOP("cont_LineLayerFields", "Route length"),
         QMT_Double,
-    )
-    type = (
-        QT_TRANSLATE_NOOP("cont_LineLayerFields", "Type"),
-        QMT_String,
-    )
-    branch = (
-        QT_TRANSLATE_NOOP("cont_LineLayerFields", "Branch"),
-        QMT_String,
-    )
-    designation = (
-        QT_TRANSLATE_NOOP("cont_LineLayerFields", "Designation"),
-        QMT_String,
-    )
-    conn_buildings = (
-        QT_TRANSLATE_NOOP("cont_LineLayerFields", "Connected Buildings"),
-        QMT_String,
     )
     notes = (
         QT_TRANSLATE_NOOP("cont_LineLayerFields", "Notes"),
