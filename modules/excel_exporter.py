@@ -69,6 +69,7 @@ class _SummaryData:
     detailed_fittings: tuple[tuple[str, int] | None, ...]
     questionable_points: tuple[str, int] | None = None
     handover_rows: tuple[_HandoverRow | None, ...] = ()
+    missing_attribute_fittings: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,14 @@ class ExcelExporter:
         self._write_results_to_template(
             template_path, output_path, fittings_layer, pipe_layer, summary_data
         )
+        if summary_data.missing_attribute_fittings:
+            count = len(summary_data.missing_attribute_fittings)
+            log_debug(
+                f"{count} fitting(s) could not be classified due to missing "
+                "or incomplete attributes (listed under 'Missing attributes' "
+                f"in '{_SUMMARY_SHEET_NAME}').",
+                lvl.Warning,
+            )
         log_debug(f"Excel file saved to \n{output_path}", lvl.Success)
 
     def _create_summary_data(
@@ -160,7 +169,9 @@ class ExcelExporter:
             )
         }
 
-        tee_points = self._collect_t_junctions(fittings_layer, fitting_indices)
+        tee_points, missing_attribute_fittings = self._collect_t_junctions(
+            fittings_layer, fitting_indices
+        )
         fitting_counts: dict[tuple[str, str], int] = defaultdict(int)
         fitting_type_counts: dict[str, int] = defaultdict(int)
         house_connection_loads: dict[str, float | None] = {}
@@ -175,22 +186,31 @@ class ExcelExporter:
                 feature, fitting_indices[NewPointLayerFields.type]
             )
             fitting_type: str = str(fitting_type_value or "")
+            designation_value = self._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.designation]
+            )
+            connected_value = self._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.connected]
+            )
+            load_value = self._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.load_heat]
+            )
+            dim_1 = self._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.dim_1]
+            )
+            dim_2 = self._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.dim_2]
+            )
+            angle = self._attribute_value(
+                feature, fitting_indices[NewPointLayerFields.angle]
+            )
 
             if fitting_type == house_connection_type:
-                designation_value = self._attribute_value(
-                    feature, fitting_indices[NewPointLayerFields.designation]
-                )
-                if designation_value is not None:
-                    load_value = self._attribute_value(
-                        feature, fitting_indices[NewPointLayerFields.load_heat]
-                    )
+                if designation_value is not None and str(designation_value).strip():
                     house_connection_loads[str(designation_value)] = (
                         float(load_value) if load_value is not None else None
                     )
             elif fitting_type == bend_type:
-                connected_value = self._attribute_value(
-                    feature, fitting_indices[NewPointLayerFields.connected]
-                )
                 if connected_value:
                     connected_designations = {
                         designation.strip()
@@ -204,17 +224,38 @@ class ExcelExporter:
                 questionable_count += 1
                 continue
 
+            missing_parts = self._missing_fitting_attributes(
+                fitting_type=fitting_type,
+                designation=designation_value,
+                connected=connected_value,
+                dim_1=dim_1,
+                dim_2=dim_2,
+                angle=angle,
+                load_heat=load_value,
+            )
+            if missing_parts:
+                has_designation = (
+                    designation_value is not None and bool(str(designation_value).strip())
+                )
+                if has_designation:
+                    label = (
+                        f"{fitting_type} {designation_value}"
+                        if fitting_type
+                        else str(designation_value)
+                    )
+                else:
+                    label = (
+                        f"{fitting_type} (FID {feature.id()})"
+                        if fitting_type
+                        else f"FID {feature.id()}"
+                    )
+                reason = QCoreApplication.translate(
+                    "XlsxExport", "Missing attributes: {0}."
+                ).format(", ".join(missing_parts))
+                missing_attribute_fittings.append((label, reason))
+
             fitting_type_counts[fitting_type] += 1
 
-            dim_1 = self._attribute_value(
-                feature, fitting_indices[NewPointLayerFields.dim_1]
-            )
-            dim_2 = self._attribute_value(
-                feature, fitting_indices[NewPointLayerFields.dim_2]
-            )
-            angle = self._attribute_value(
-                feature, fitting_indices[NewPointLayerFields.angle]
-            )
             category: str = self._fitting_category(
                 dim_1, dim_2, angle if fitting_type == bend_type else None
             )
@@ -293,7 +334,10 @@ class ExcelExporter:
             )
 
         handover_pipes = self._classify_and_apply_t_junction_resistances(
-            handover_pipes, tee_points, house_connection_loads
+            handover_pipes,
+            tee_points,
+            house_connection_loads,
+            unclassified_fittings=missing_attribute_fittings,
         )
 
         pipe_rows = tuple(
@@ -331,6 +375,7 @@ class ExcelExporter:
             tuple(detailed_rows),
             (questionable_type, questionable_count) if questionable_count > 0 else None,
             tuple(handover_rows),
+            tuple(missing_attribute_fittings),
         )
 
     @staticmethod
@@ -378,11 +423,63 @@ class ExcelExporter:
         return sum(load for load in loads if load is not None)
 
     @staticmethod
+    def _missing_fitting_attributes(  # noqa: PLR0913
+        fitting_type: str,
+        designation: object,
+        connected: object,
+        dim_1: object,
+        dim_2: object,
+        angle: object,
+        load_heat: object,
+    ) -> list[str]:
+        """Return translated names of missing attributes required for a fitting."""
+        missing: list[str] = []
+        has_designation = designation is not None and bool(str(designation).strip())
+        has_connected = connected is not None and any(
+            part.strip() for part in str(connected).split(Names.separator)
+        )
+
+        if not fitting_type.strip():
+            missing.append(QCoreApplication.translate("XlsxExport", "type"))
+            return missing
+
+        if fitting_type == FittingType.HOUSE_CONN.translated:
+            if not has_designation:
+                missing.append(QCoreApplication.translate("XlsxExport", "designation"))
+            if load_heat is None:
+                missing.append(QCoreApplication.translate("XlsxExport", "heating load"))
+        elif fitting_type == FittingType.BEND.translated:
+            if not has_connected:
+                missing.append(
+                    QCoreApplication.translate("XlsxExport", "connected pipes")
+                )
+            if dim_1 is None:
+                missing.append(QCoreApplication.translate("XlsxExport", "diameter 1"))
+            if angle is None:
+                missing.append(QCoreApplication.translate("XlsxExport", "bend angle"))
+        elif fitting_type == FittingType.REDUCER.translated:
+            if dim_1 is None:
+                missing.append(QCoreApplication.translate("XlsxExport", "diameter 1"))
+            if dim_2 is None:
+                missing.append(QCoreApplication.translate("XlsxExport", "diameter 2"))
+        elif fitting_type == FittingType.T_PIECE.translated:
+            # designation and connected pipes are already reported by _collect_t_junctions
+            if dim_1 is None:
+                missing.append(QCoreApplication.translate("XlsxExport", "diameter 1"))
+            if dim_2 is None:
+                missing.append(QCoreApplication.translate("XlsxExport", "diameter 2"))
+        elif dim_1 is None:
+            missing.append(QCoreApplication.translate("XlsxExport", "diameter 1"))
+
+        return missing
+
+    @staticmethod
     def _collect_t_junctions(
         fittings_layer: QgsVectorLayer,
         fitting_indices: dict[NewPointLayerFields, int],
-    ) -> list[tuple[str, tuple[str, ...]]]:
+    ) -> tuple[list[tuple[str, tuple[str, ...]]], list[tuple[str, str]]]:
         tee_points: list[tuple[str, tuple[str, ...]]] = []
+        missing_fittings: list[tuple[str, str]] = []
         t_piece_type = FittingType.T_PIECE.translated
         for feature in fittings_layer.getFeatures():
             fitting_type = ExcelExporter._attribute_value(
@@ -396,7 +493,28 @@ class ExcelExporter:
             connected_value = ExcelExporter._attribute_value(
                 feature, fitting_indices[NewPointLayerFields.connected]
             )
-            if point_designation is None or not connected_value:
+            has_designation = (
+                point_designation is not None and bool(str(point_designation).strip())
+            )
+            missing_parts: list[str] = []
+            if not has_designation:
+                missing_parts.append(
+                    QCoreApplication.translate("XlsxExport", "designation")
+                )
+            if not connected_value:
+                missing_parts.append(
+                    QCoreApplication.translate("XlsxExport", "connected pipes")
+                )
+            if missing_parts:
+                label = (
+                    str(point_designation)
+                    if has_designation
+                    else f"FID {feature.id()}"
+                )
+                reason = QCoreApplication.translate(
+                    "XlsxExport", "Missing attributes: {0}."
+                ).format(", ".join(missing_parts))
+                missing_fittings.append((label, reason))
                 continue
             connected_pipes = tuple(
                 designation.strip()
@@ -404,7 +522,7 @@ class ExcelExporter:
                 if designation.strip()
             )
             tee_points.append((str(point_designation), connected_pipes))
-        return tee_points
+        return tee_points, missing_fittings
 
     @staticmethod
     def _classify_t_junctions(
@@ -412,27 +530,45 @@ class ExcelExporter:
         pipe_types: dict[str, str],
         pipe_heating_loads: dict[str, float | None],
     ) -> dict[str, tuple[int, int, int]]:
+        resistance_counts, _ = ExcelExporter._classify_t_junctions_with_issues(
+            tee_points, pipe_types, pipe_heating_loads
+        )
+        return resistance_counts
+
+    @staticmethod
+    def _classify_t_junctions_with_issues(
+        tee_points: list[tuple[str, tuple[str, ...]]],
+        pipe_types: dict[str, str],
+        pipe_heating_loads: dict[str, float | None],
+    ) -> tuple[dict[str, tuple[int, int, int]], list[tuple[str, str]]]:
         main_types: set[str] = {PipeType.MAIN.translated, PipeType.FORK.translated}
         connection_type: str = PipeType.CONN.translated
         resistance_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+        unclassified_fittings: list[tuple[str, str]] = []
 
         for fitting_designation, pipe_designations in tee_points:
             connected_pipes: tuple[str, ...] = tuple(sorted(set(pipe_designations)))
             if len(connected_pipes) != _T_JUNCTION_PIPE_COUNT:
-                log_debug(
-                    f"Could not classify T-piece '{fitting_designation}': "
-                    f"expected {_T_JUNCTION_PIPE_COUNT} connected pipes, "
-                    f"found {len(connected_pipes)}.",
-                    lvl.Warning,
+                unclassified_fittings.append(
+                    (
+                        fitting_designation,
+                        QCoreApplication.translate(
+                            "XlsxExport",
+                            "Expected {0} connected pipes, found {1}.",
+                        ).format(_T_JUNCTION_PIPE_COUNT, len(connected_pipes)),
+                    )
                 )
                 continue
 
             missing_pipes: set[str] = set(connected_pipes).difference(pipe_types)
             if missing_pipes:
-                log_debug(
-                    f"Could not classify T-piece '{fitting_designation}': "
-                    f"unknown pipe designations {', '.join(sorted(missing_pipes))}.",
-                    lvl.Warning,
+                unclassified_fittings.append(
+                    (
+                        fitting_designation,
+                        QCoreApplication.translate(
+                            "XlsxExport", "Unknown pipe designations: {0}."
+                        ).format(", ".join(sorted(missing_pipes))),
+                    )
                 )
                 continue
 
@@ -451,20 +587,28 @@ class ExcelExporter:
                     len(connection_pipes) != _T_JUNCTION_BRANCH_PIPE_COUNT
                     or len(main_pipes) != _T_JUNCTION_MAIN_PIPE_COUNT
                 ):
-                    log_debug(
-                        f"Could not classify T-piece '{fitting_designation}': "
-                        "connected pipes do not match a supported branch layout.",
-                        lvl.Warning,
+                    unclassified_fittings.append(
+                        (
+                            fitting_designation,
+                            # fmt: off
+                            # ruff: noqa: E501
+                            QCoreApplication.translate("XlsxExport", "Connected pipes do not match a supported branch layout."),
+                            # fmt: on
+                        )
                     )
                     continue
 
                 branch_load = pipe_heating_loads.get(connection_pipes[0])
                 main_loads = [pipe_heating_loads.get(pipe) for pipe in main_pipes]
                 if branch_load is None or any(load is None for load in main_loads):
-                    log_debug(
-                        f"Could not classify T-piece '{fitting_designation}': "
-                        "heating load is missing from one or more connected pipes.",
-                        lvl.Warning,
+                    unclassified_fittings.append(
+                        (
+                            fitting_designation,
+                            # fmt: off
+                            # ruff: noqa: E501
+                            QCoreApplication.translate("XlsxExport", "Heating load is missing from one or more connected pipes."),
+                            # fmt: on
+                        )
                     )
                     continue
 
@@ -480,10 +624,14 @@ class ExcelExporter:
                 pipe for pipe in connected_pipes if pipe[1:] == fitting_suffix
             ]
             if len(assigned_pipes) != 1:
-                log_debug(
-                    f"Could not assign T-piece '{fitting_designation}' to one "
-                    "connected pipe row.",
-                    lvl.Warning,
+                unclassified_fittings.append(
+                    (
+                        fitting_designation,
+                        # fmt: off
+                        # ruff: noqa: E501
+                        QCoreApplication.translate("XlsxExport", "Could not assign T-piece to a single connected pipe."),
+                        # fmt: on
+                    )
                 )
                 continue
 
@@ -491,16 +639,20 @@ class ExcelExporter:
                 _SINGLE_RESISTANCE_VALUE
             )
 
-        return {
-            designation: (counts[0], counts[1], counts[2])
-            for designation, counts in resistance_counts.items()
-        }
+        return (
+            {
+                designation: (counts[0], counts[1], counts[2])
+                for designation, counts in resistance_counts.items()
+            },
+            unclassified_fittings,
+        )
 
     @staticmethod
     def _classify_and_apply_t_junction_resistances(
         pipes: list[_HandoverRow],
         tee_points: list[tuple[str, tuple[str, ...]]],
         house_connection_loads: dict[str, float | None],
+        unclassified_fittings: list[tuple[str, str]] | None = None,
     ) -> list[_HandoverRow]:
         pipe_types = {pipe.designation: pipe.pipe_type for pipe in pipes}
         pipe_heating_loads = {
@@ -509,9 +661,11 @@ class ExcelExporter:
             )
             for pipe in pipes
         }
-        resistance_counts = ExcelExporter._classify_t_junctions(
+        resistance_counts, issues = ExcelExporter._classify_t_junctions_with_issues(
             tee_points, pipe_types, pipe_heating_loads
         )
+        if unclassified_fittings is not None:
+            unclassified_fittings.extend(issues)
         updated_pipes: list[_HandoverRow] = []
         for pipe in pipes:
             strong, weak, t_fork = resistance_counts.get(
@@ -1197,9 +1351,23 @@ class ExcelExporter:
             4 if summary_data.questionable_points is not None else 2
         )
         detailed_table_rows = len(summary_data.detailed_fittings) + 2
-        row_count = max(pipe_table_rows, fittings_table_rows, detailed_table_rows)
+        has_missing_fittings = bool(summary_data.missing_attribute_fittings)
+        missing_table_rows = (
+            len(summary_data.missing_attribute_fittings) + 2
+            if has_missing_fittings
+            else 0
+        )
+        row_count = max(
+            pipe_table_rows,
+            fittings_table_rows,
+            detailed_table_rows,
+            missing_table_rows,
+        )
         last_row: int = 3 + row_count
-        ET.SubElement(root, cls._tag(_MAIN_NS, "dimension"), {"ref": f"B3:I{last_row}"})
+        last_col = "L" if has_missing_fittings else "I"
+        ET.SubElement(
+            root, cls._tag(_MAIN_NS, "dimension"), {"ref": f"B3:{last_col}{last_row}"}
+        )
         views = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetViews"))
         ET.SubElement(
             views,
@@ -1212,7 +1380,9 @@ class ExcelExporter:
             {"defaultRowHeight": "15"},
         )
         columns = ET.SubElement(root, cls._tag(_MAIN_NS, "cols"))
-        widths = (15, 17, 15, 20, 17, 8, 8, 28, 8)
+        widths: tuple[int, ...] = (15, 17, 15, 20, 17, 8, 8, 28, 8)
+        if has_missing_fittings:
+            widths = (*widths, 8, 20, 48)
         for column, width in enumerate(widths, start=1):
             ET.SubElement(
                 columns,
@@ -1227,14 +1397,25 @@ class ExcelExporter:
 
         sheet_data = ET.SubElement(root, cls._tag(_MAIN_NS, "sheetData"))
         header = ET.SubElement(sheet_data, cls._tag(_MAIN_NS, "row"), {"r": "3"})
-        for column, label in (
+        headers = [
             ("B", QCoreApplication.translate("XlsxExport", "Pipe Runs")),
             ("C", QCoreApplication.translate("XlsxExport", "Pipe run length")),
             ("E", QCoreApplication.translate("XlsxExport", "Fittings")),
             ("F", QCoreApplication.translate("XlsxExport", "Amount")),
             ("H", QCoreApplication.translate("XlsxExport", "Fittings")),
             ("I", QCoreApplication.translate("XlsxExport", "Amount")),
-        ):
+        ]
+        if has_missing_fittings:
+            headers.extend(
+                [
+                    (
+                        "K",
+                        QCoreApplication.translate("XlsxExport", "Missing attributes"),
+                    ),
+                    ("L", QCoreApplication.translate("XlsxExport", "Reason")),
+                ]
+            )
+        for column, label in headers:
             style = (
                 style_ids.header_right
                 if column in {"C", "F", "I"}
@@ -1297,6 +1478,21 @@ class ExcelExporter:
                     bold_value_style=style_ids.bold_amount,
                 ),
             )
+            if has_missing_fittings:
+                if index < len(summary_data.missing_attribute_fittings):
+                    designation, reason = summary_data.missing_attribute_fittings[index]
+                    cls._add_text_cell(row, f"K{row_number}", designation)
+                    cls._add_text_cell(row, f"L{row_number}", reason)
+                elif index == len(summary_data.missing_attribute_fittings) + 1:
+                    cls._add_text_cell(
+                        row, f"K{row_number}", total_label, style_ids.bold
+                    )
+                    cls._add_number_cell(
+                        row,
+                        f"L{row_number}",
+                        len(summary_data.missing_attribute_fittings),
+                        style_ids.bold_amount,
+                    )
 
         ET.SubElement(
             root,

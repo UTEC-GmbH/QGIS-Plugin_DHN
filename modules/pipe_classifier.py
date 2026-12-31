@@ -15,7 +15,6 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
-from .connected_buildings import ConnectedBuildingsPropagator
 from .constants import (
     FittingType,
     NewLineLayerFields,
@@ -113,9 +112,6 @@ class PipeClassifier:
 
         # 3. Process Network Numbering (Branches, Designations)
         NetworkNumberer(self.pipe_layer, self.point_layer).run()
-
-        # 4. Populate connected buildings string (legacy/info field)
-        ConnectedBuildingsPropagator(self.pipe_layer, self.point_layer).run()
 
     def _trace_from_house(self, house_connection_feature: QgsFeature) -> set[int]:
         """Trace the path from a house connection to the main network.

@@ -4,11 +4,12 @@ name=UTEC DHN (dev)
 version=1.3
 changelog=
     Version 1.3:
-    - 👍 Verbesserung: Kleine Zeichnungsungenauigkeiten im Ausgangslayer werden bei der Analyse korrigiert
+    - ✨ Neue Funktion: Kleine Zeichnungsungenauigkeiten im Ausgangslayer werden bei der Analyse korrigiert
+    - ✨ Neue Funktion: Excel - Übergabe direkt in Rohrnetzberechnungstabelle
     - 👍 Verbesserung: Bögen an T-Stücken am betroffenen Rohr
     - 👍 Verbesserung: Bezeichnungen (Nummerierungen) der Netzbestandteile
-    - 👍 Verbesserung: Excel - Übergabe direkt in Rohrnetzberechnungstabelle
     - 👍 Verbesserung: Wenn die Heizzentrale nicht über die Leistung gefunden werden kann, wird die Rohrdimension verwendet
+    - 🐞 bugfix: Abnehmer an Verbindungsleitungen und Gabelungen
     - 🐞 bugfix: an T-Stücken werden keine Leitungen mit Länge 0 mehr erzeugt
 
     Version 1.2:

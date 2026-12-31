@@ -1,11 +1,12 @@
 from xml.etree import ElementTree as ET
 
-from modules.constants import PipeType
+from modules.constants import FittingType, PipeType
 from modules.excel_exporter import (
     _MAIN_NS,
     ExcelExporter,
     _HandoverRow,
     _StyleIds,
+    _SummaryData,
 )
 
 
@@ -170,3 +171,102 @@ def test_t_junction_resistances_use_pipe_loads_and_point_designation() -> None:
             or pipe.t_fork_resistance
         )
     } == resistances
+
+
+def test_t_junction_classification_collects_missing_attribute_fittings() -> None:
+    tee_points = [
+        ("T02-001", ("g02-001", "g02-002")),
+        ("T02-002", ("g02-001", "g02-002", "x99-999")),
+        ("T02-003", ("g02-001", "g02-002", "a02-003")),
+    ]
+    pipe_types = {
+        "g02-001": PipeType.MAIN.translated,
+        "g02-002": PipeType.FORK.translated,
+        "a02-003": PipeType.CONN.translated,
+    }
+    pipe_heating_loads = {
+        "g02-001": 50.0,
+        "g02-002": 20.0,
+        "a02-003": None,
+    }
+
+    resistances, issues = ExcelExporter._classify_t_junctions_with_issues(
+        tee_points, pipe_types, pipe_heating_loads
+    )
+
+    assert resistances == {}
+    assert len(issues) == 3
+    assert issues[0][0] == "T02-001"
+    assert "found 2" in issues[0][1]
+    assert issues[1][0] == "T02-002"
+    assert "x99-999" in issues[1][1]
+    assert issues[2][0] == "T02-003"
+    assert "Heating load is missing" in issues[2][1]
+
+
+def test_summary_worksheet_lists_missing_attribute_fittings() -> None:
+    summary_data = _SummaryData(
+        pipe_runs=(("DN 50", 12.5),),
+        fitting_counts=(("T-Piece", 1),),
+        detailed_fittings=(("T-Piece / DN 50", 1),),
+        missing_attribute_fittings=(
+            ("T02-001", "Expected 3 connected pipes, found 2."),
+            ("T02-003", "Heating load is missing from one or more connected pipes."),
+        ),
+    )
+    style_ids = _StyleIds(0, 0, 0, 0, 0, 0, 0, 0)
+    worksheet = ET.fromstring(
+        ExcelExporter._summary_worksheet_xml(summary_data, style_ids)
+    )
+
+    cells = {cell.get("r"): cell for cell in worksheet.findall(f".//{{{_MAIN_NS}}}c")}
+    assert worksheet.find(f"{{{_MAIN_NS}}}dimension").get("ref") == "B3:L7"
+    assert cells["K3"].find(f".//{{{_MAIN_NS}}}t").text == "Missing attributes"
+    assert cells["L3"].find(f".//{{{_MAIN_NS}}}t").text == "Reason"
+    assert cells["K4"].find(f".//{{{_MAIN_NS}}}t").text == "T02-001"
+    assert (
+        cells["L4"].find(f".//{{{_MAIN_NS}}}t").text
+        == "Expected 3 connected pipes, found 2."
+    )
+    assert cells["K5"].find(f".//{{{_MAIN_NS}}}t").text == "T02-003"
+    assert cells["K7"].find(f".//{{{_MAIN_NS}}}t").text == "Total"
+    assert cells["L7"].find(f"{{{_MAIN_NS}}}v").text == "2"
+
+
+def test_missing_fitting_attributes_checks_non_t_piece_fittings() -> None:
+    assert ExcelExporter._missing_fitting_attributes(
+        fitting_type="",
+        designation="X01",
+        connected=None,
+        dim_1=None,
+        dim_2=None,
+        angle=None,
+        load_heat=None,
+    ) == ["type"]
+    assert ExcelExporter._missing_fitting_attributes(
+        fitting_type=FittingType.BEND.translated,
+        designation="B01",
+        connected=" / ",
+        dim_1=None,
+        dim_2=None,
+        angle=None,
+        load_heat=None,
+    ) == ["connected pipes", "diameter 1", "bend angle"]
+    assert ExcelExporter._missing_fitting_attributes(
+        fitting_type=FittingType.HOUSE_CONN.translated,
+        designation=" ",
+        connected=None,
+        dim_1=32,
+        dim_2=None,
+        angle=None,
+        load_heat=None,
+    ) == ["designation", "heating load"]
+    assert ExcelExporter._missing_fitting_attributes(
+        fitting_type=FittingType.REDUCER.translated,
+        designation="R01",
+        connected="g01 / g02",
+        dim_1=80,
+        dim_2=None,
+        angle=None,
+        load_heat=None,
+    ) == ["diameter 2"]

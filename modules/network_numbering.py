@@ -125,6 +125,14 @@ class NetworkNumberer:
         self._populate_connected_pipe_designations()
         self._assign_heating_plant(heating_plant_fid)
 
+        # 6. Populate downstream connected buildings (Hxxx-yyy) for Excel export.
+        self._populate_connected_buildings(
+            main_graph.adjacency,
+            orientation.root,
+            orientation.node_depth,
+            node_hcs,
+        )
+
     def _determine_heating_plant_feature_id(self) -> int | None:
         """Determine the heating plant feature before network numbering starts."""
         fields = self.point_layer.fields()
@@ -553,6 +561,144 @@ class NetworkNumberer:
                 node_hcs.setdefault(main_node, []).append(hc_feat.id())
 
         return node_hcs
+
+    def _build_downstream_tree(
+        self,
+        adjacency_map: dict[Node, list[NetworkEdge]],
+        root: Node,
+        node_depth: dict[Node, int],
+    ) -> tuple[
+        dict[Node, tuple[Node, int] | None],
+        dict[Node, list[tuple[Node, int]]],
+        list[Node],
+    ]:
+        """Build a directed spanning tree from root and return post-order nodes."""
+        parent_edge: dict[Node, tuple[Node, int] | None] = {root: None}
+        children: dict[Node, list[tuple[Node, int]]] = {root: []}
+        visited_pipes: set[int] = set()
+        bfs_queue: deque[Node] = deque([root])
+        discovery_order: list[Node] = [root]
+
+        while bfs_queue:
+            curr = bfs_queue.popleft()
+            curr_depth = node_depth.get(curr, 0)
+            for edge in adjacency_map.get(curr, []):
+                if edge.pipe_id in visited_pipes:
+                    continue
+                nxt = edge.neighbor
+                if (
+                    nxt not in parent_edge
+                    and node_depth.get(nxt, curr_depth + 1) > curr_depth
+                ):
+                    visited_pipes.add(edge.pipe_id)
+                    parent_edge[nxt] = (curr, edge.pipe_id)
+                    children.setdefault(curr, []).append((nxt, edge.pipe_id))
+                    children.setdefault(nxt, [])
+                    bfs_queue.append(nxt)
+                    discovery_order.append(nxt)
+
+        return parent_edge, children, list(reversed(discovery_order))
+
+    def _populate_connected_buildings(
+        self,
+        adjacency_map: dict[Node, list[NetworkEdge]],
+        root: Node,
+        node_depth: dict[Node, int],
+        node_hcs: dict[Node, list[int]],
+    ) -> None:
+        """Populate NewLineLayerFields.conn_buildings with downstream HC designations."""
+        pipe_fields = self.pipe_layer.fields()
+        idx_conn_buildings = pipe_fields.lookupField(
+            NewLineLayerFields.conn_buildings.field_name
+        )
+        idx_pipe_type = pipe_fields.lookupField(NewLineLayerFields.type.field_name)
+        idx_pipe_desig = pipe_fields.lookupField(
+            NewLineLayerFields.designation.field_name
+        )
+        idx_pt_desig = self.point_layer.fields().lookupField(
+            NewPointLayerFields.designation.field_name
+        )
+        if -1 in (idx_conn_buildings, idx_pipe_type, idx_pipe_desig, idx_pt_desig):
+            log_debug(
+                "Could not populate connected buildings: required fields missing.",
+                level=lvl.Warning,
+            )
+            return
+
+        # HC-Bezeichnungen (Hxxx-yyy) nach Feature-ID laden (ohne Heizzentrale)
+        hc_designations: dict[int, str] = {}
+        for hc_fids in node_hcs.values():
+            for hc_fid in hc_fids:
+                if hc_fid == self.heating_plant_fid:
+                    continue
+                feat = self.point_layer.getFeature(hc_fid)
+                if not feat.isValid():
+                    continue
+                desig = str(feat.attribute(idx_pt_desig) or "").strip()
+                if desig:
+                    hc_designations[hc_fid] = desig
+
+        parent_edge, children, post_order = self._build_downstream_tree(
+            adjacency_map, root, node_depth
+        )
+
+        node_buildings: dict[Node, set[str]] = {}
+        for node, hc_fids in node_hcs.items():
+            names = {hc_designations[fid] for fid in hc_fids if fid in hc_designations}
+            if names:
+                node_buildings[node] = names
+
+        all_buildings: list[str] = sorted(set(hc_designations.values()))
+
+        # 1. Teilbaum-Gebäude von den Blättern zur Wurzel (HZ) aufsummieren
+        subtree_buildings: dict[Node, set[str]] = {
+            node: set(buildings) for node, buildings in node_buildings.items()
+        }
+        for node in post_order:
+            parent_info = parent_edge.get(node)
+            if parent_info is None:
+                continue
+            parent_node, _ = parent_info
+            subtree_buildings.setdefault(parent_node, set()).update(
+                subtree_buildings.get(node, ())
+            )
+
+        # 2. Jeder Haupt-/Gabelungsleitung (u -> v) die Gebäude des Unterbaums von v geben
+        pipe_buildings: dict[int, set[str]] = {}
+        for parent_node, child_edges in children.items():
+            for child_node, pipe_id in child_edges:
+                pipe_buildings.setdefault(pipe_id, set()).update(
+                    subtree_buildings.get(child_node, ())
+                )
+
+        # 3. Schreiben (inkl. Sonderfall a001-999 = gesamtes Netz)
+        if not self.pipe_layer.isEditable() and not self.pipe_layer.startEditing():
+            raise_runtime_error(
+                "Failed to start editing pipe_layer for connected buildings."
+            )
+
+        conn_type = PipeType.CONN.translated
+        for pipe in self.pipe_layer.getFeatures():
+            fid = pipe.id()
+            pipe_type = pipe.attribute(idx_pipe_type)
+            desig = str(pipe.attribute(idx_pipe_desig) or "").strip()
+
+            if desig == "a001-999":
+                buildings = all_buildings
+            elif pipe_type == conn_type:
+                buildings = (
+                    [f"H{desig[1:]}"]
+                    if desig.startswith("a") and len(desig) > 1
+                    else []
+                )
+            else:
+                buildings = sorted(pipe_buildings.get(fid, ()))
+
+            value = Names.separator.join(buildings) if buildings else None
+            self.pipe_layer.changeAttributeValue(fid, idx_conn_buildings, value)
+
+        if not self.pipe_layer.commitChanges():
+            raise_runtime_error("Failed to commit connected buildings to pipe_layer.")
 
     def _apply_numbering(
         self,
